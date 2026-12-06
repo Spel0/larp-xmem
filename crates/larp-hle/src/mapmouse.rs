@@ -1,6 +1,6 @@
 //! The mouse on the title's world map (build 1.0.2.1; RVAs from the
-//! preferred base `0x140000000`), with mouse and keyboard on (not
-//! `LARP_CONTROLS=pad`; `LARP_MAP_MOUSE=0` turns this part off).
+//! preferred base `0x140000000`), gated live on `mouse::mnk_enabled()`
+//! (`LARP_MAP_MOUSE=0` disables installing these hooks).
 //!
 //! Ported from Darner (`crates/darner-hle/src/mousehook.rs` and
 //! `modules/gameinput.rs`, GPL-3.0, TrustNo1, git.gtahub.st/trustno1/Darner,
@@ -127,22 +127,23 @@ fn map_mouse(value: Option<&str>) -> MapMouse {
 
 static MODE: LazyLock<MapMouse> =
     LazyLock::new(|| map_mouse(std::env::var("LARP_MAP_MOUSE").ok().as_deref()));
-/// Whether mouse cursor/clicks/drag/wheel drive the world map.
-static ON: LazyLock<bool> =
-    LazyLock::new(|| crate::modules::gameinput::mouse::mnk_enabled() && *MODE != MapMouse::Off);
+static ENV_ENABLED: LazyLock<bool> = LazyLock::new(|| !var_is("LARP_MAP_MOUSE", "0"));
+
+fn live_enabled() -> bool {
+    *ENV_ENABLED && crate::modules::gameinput::mouse::mnk_enabled()
+}
 /// Whether the `MapInputHandler` / `MapCam` hooks should be installed (mouse
-/// on map, or PlayStation capacitive touchpad map pan/pinch-zoom).
-static HOOKS_ON: LazyLock<bool> = LazyLock::new(|| {
-    *MODE != MapMouse::Off
-        && (*ON || crate::modules::gameinput::playstation_touchpad_map_enabled())
-});
+/// on map, or PlayStation capacitive touchpad map pan/pinch-zoom). The hooks
+/// stay installed in every input mode so a live switch to mouse & keyboard
+/// takes effect at once; `LARP_MAP_MOUSE=0` is the only opt-out.
+static HOOKS_ON: LazyLock<bool> = LazyLock::new(|| *MODE != MapMouse::Off);
 /// Virtual pixel scale used only when `RAYCAST_OK` is false for touchpad pan fallback.
 const TOUCHPAD_MAP_PX: f32 = 1280.0;
 
 /// Whether the map takes only the wheel (`LARP_MAP_MOUSE=wheel`): the mouse
 /// is not let go when the map opens.
 pub(crate) fn wheel_only() -> bool {
-    *ON && *MODE == MapMouse::Wheel
+    live_enabled() && *MODE == MapMouse::Wheel
 }
 static WHEEL_INVERT: LazyLock<bool> = LazyLock::new(|| var_is("LARP_MAP_WHEEL_INVERT", "1"));
 static DRAG_INVERT: LazyLock<bool> = LazyLock::new(|| var_is("LARP_MAP_DRAG_INVERT", "1"));
@@ -374,7 +375,7 @@ unsafe extern "C" fn map_unbind_or_dtor_entered(regs: *mut Regs) {
 
 /// Before the title centres the map's cursor: put it where the mouse is.
 unsafe extern "C" fn map_center_cursor_before(regs: *mut Regs) {
-    if crate::settings::is_open() || !CURSOR_ACTIVE.load(Ordering::Relaxed) {
+    if !live_enabled() || crate::settings::is_open() || !CURSOR_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
     // SAFETY: `callhook`'s saved volatile registers at `call MAP_SET_CURSOR_NORM`.
@@ -567,6 +568,11 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
         return;
     }
     LAST_MAP_UPDATE_US.store(now_us(), Ordering::Release);
+    if !live_enabled() {
+        let _ = take_map_inputs();
+        CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+        return;
+    }
     if !LOGGED_ACTIVE.swap(true, Ordering::Relaxed) {
         tracing::info!("mouse and keyboard: the world map is open (mouse cursor, click, drag and wheel on it)");
     }
@@ -860,11 +866,11 @@ pub(crate) fn on_touchpad_zoom(delta: i32) {
 
 /// The window's mouse messages (its thread). The title still gets them.
 pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) {
-    if !*ON || BASE.load(Ordering::Relaxed) == 0 {
+    if !live_enabled() || BASE.load(Ordering::Relaxed) == 0 {
         return;
     }
     let mut ui = lock(&UI);
-    if !ui.sync(is_map_active()) {
+    if !ui.sync(live_enabled() && is_map_active()) {
         return;
     }
     let (x, y) = ((lparam & 0xffff) as i16 as i32, ((lparam >> 16) & 0xffff) as i16 as i32);
@@ -967,6 +973,7 @@ fn wheel_press(delta: i32) -> Option<Press> {
 
 /// The window lost the focus: no button-up messages are coming.
 pub(crate) fn on_focus_lost() {
+    CURSOR_ACTIVE.store(false, Ordering::Relaxed);
     let mut ui = lock(&UI);
     let on_map = ui.on_map;
     *ui = Ui::new();
@@ -978,11 +985,11 @@ pub(crate) fn on_focus_lost() {
 /// The map's share of one poll of the pad: the clicks' pulses.
 pub(crate) fn pad() -> MapPad {
     let mut pad = MapPad::default();
-    if !*ON || BASE.load(Ordering::Relaxed) == 0 {
+    if !live_enabled() || BASE.load(Ordering::Relaxed) == 0 {
         return pad;
     }
     let mut ui = lock(&UI);
-    if !ui.sync(is_map_active()) {
+    if !ui.sync(live_enabled() && is_map_active()) {
         return pad;
     }
     let now = now_us();
@@ -1194,5 +1201,51 @@ mod tests {
         // Non-finite or zero deltas are ignored.
         accumulate_touchpad_drag(&mut slot, f32::NAN, 0.1);
         assert_eq!(slot.unwrap().cur_norm, [0.95, 0.15]);
+    }
+
+    #[test]
+    fn live_enabled_follows_controls_mode_switches() {
+        use crate::modules::gameinput::mouse::{ControlsMode, controls_mode, set_controls_mode_live};
+
+        let prev = controls_mode();
+        set_controls_mode_live(ControlsMode::Pad);
+        assert!(!live_enabled());
+        set_controls_mode_live(ControlsMode::Mnk);
+        assert_eq!(live_enabled(), *ENV_ENABLED);
+        set_controls_mode_live(ControlsMode::Auto);
+        assert_eq!(live_enabled(), *ENV_ENABLED);
+        set_controls_mode_live(ControlsMode::Pad);
+        assert!(!live_enabled());
+        set_controls_mode_live(prev);
+    }
+
+    #[test]
+    fn switching_to_pad_resets_map_mouse_state_and_blocks_ui_sync() {
+        use crate::modules::gameinput::mouse::{ControlsMode, controls_mode, set_controls_mode_live};
+
+        let prev = controls_mode();
+        set_controls_mode_live(ControlsMode::Mnk);
+        {
+            let mut ui = lock(&UI);
+            assert_eq!(ui.sync(live_enabled()), *ENV_ENABLED);
+            ui.push(Press::A, now_us());
+            assert!(!ui.pulses.is_empty());
+        }
+        CURSOR_ACTIVE.store(true, Ordering::Relaxed);
+        queue_drag(4, 3, [0.4, 0.4], [0.5, 0.5]);
+        WHEEL_DELTA.store(120, Ordering::Relaxed);
+
+        set_controls_mode_live(ControlsMode::Pad);
+        assert!(!live_enabled());
+        assert!(!CURSOR_ACTIVE.load(Ordering::Relaxed));
+        assert!(lock(&DRAG_STEP).is_none());
+        assert_eq!(WHEEL_DELTA.load(Ordering::Relaxed), 0);
+        {
+            let mut ui = lock(&UI);
+            assert!(!ui.sync(live_enabled()));
+            assert!(ui.pulses.is_empty());
+            *ui = Ui::new();
+        }
+        set_controls_mode_live(prev);
     }
 }
