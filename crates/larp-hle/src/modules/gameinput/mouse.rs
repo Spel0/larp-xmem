@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
@@ -105,6 +105,29 @@ pub fn set_controls_mode_live(mode: ControlsMode) {
         crate::mapmouse::on_focus_lost();
         discard_motion();
     }
+}
+
+#[cfg(test)]
+pub(crate) struct ControlsModeTestGuard {
+    prev: ControlsMode,
+    _lock: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ControlsModeTestGuard {
+    fn drop(&mut self) {
+        set_controls_mode_live(self.prev);
+    }
+}
+
+/// Serializes tests that mutate process-global [`CONTROLS_MODE`] / live MnK state
+/// and restores the previous mode when dropped.
+#[cfg(test)]
+pub(crate) fn lock_controls_mode_for_test() -> ControlsModeTestGuard {
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    let lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = controls_mode();
+    ControlsModeTestGuard { prev, _lock: lock }
 }
 
 pub fn mnk_enabled() -> bool {
@@ -3840,9 +3863,10 @@ mod tests {
 
     #[test]
     fn discard_motion_clears_armed_aiming_so_look_sensitivity_stays_at_the_base() {
-        let _guard = MOUSE_TEST_LOCK
+        let _mouse_guard = MOUSE_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _controls_guard = lock_controls_mode_for_test();
         ARMED_AIMING.store(true, Ordering::Relaxed);
         discard_motion();
         assert!(!ARMED_AIMING.load(Ordering::Relaxed));
@@ -5372,7 +5396,7 @@ mod tests {
     }
     #[test]
     fn set_controls_mode_live_switches_between_pad_mnk_and_auto() {
-        let prev = controls_mode();
+        let _guard = lock_controls_mode_for_test();
         set_controls_mode_live(ControlsMode::Pad);
         assert_eq!(controls_mode(), ControlsMode::Pad);
         assert!(!mnk_enabled());
@@ -5383,7 +5407,6 @@ mod tests {
 
         set_controls_mode_live(ControlsMode::Auto);
         assert_eq!(controls_mode(), ControlsMode::Auto);
-        set_controls_mode_live(prev);
     }
 
     #[test]
