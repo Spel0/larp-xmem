@@ -15,6 +15,7 @@ trap 'rm -rf "$work"' EXIT
 
 python3 -m PyInstaller \
   --noconfirm --clean --onedir --name larp-xmem \
+  --paths "$repo/linux/launcher" \
   --distpath "$work/dist" --workpath "$work/build" --specpath "$work" \
   --collect-all PySide6 \
   --add-data "$repo/linux/launcher/larp-xmem.svg:." \

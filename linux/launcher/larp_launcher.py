@@ -261,7 +261,11 @@ class LauncherConfig:
 
 def run_selftest() -> int:
     import tempfile
+    import updater
 
+    assert updater.is_newer("1.0.0", "1.1.0") is True
+    assert updater.is_newer("1.1.0", "1.0.0") is False
+    assert updater.is_newer("dev", "1.1.0") is False
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "linux.env"
         cfg = LauncherConfig(
@@ -285,7 +289,7 @@ def run_selftest() -> int:
 
 
 def run_gui() -> int:
-    from PySide6.QtCore import QEasingCurve, QPointF, QProcess, QRectF, QSize, Qt, QTimer, QVariantAnimation
+    from PySide6.QtCore import QEasingCurve, QPointF, QProcess, QRectF, QSize, Qt, QThread, QTimer, QVariantAnimation, Signal
     from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
     from PySide6.QtWidgets import (
         QApplication,
@@ -637,6 +641,41 @@ def run_gui() -> int:
         v.addWidget(rows)
         return rows
 
+    class UpdateCheckWorker(QThread):
+        found = Signal(dict)
+
+        def __init__(self, current: str) -> None:
+            super().__init__()
+            self.current = current
+
+        def run(self) -> None:
+            try:
+                import updater
+
+                rel = updater.latest()
+                if updater.is_newer(self.current, rel["version"]):
+                    self.found.emit(rel)
+            except Exception:
+                pass
+
+    class UpdateInstallWorker(QThread):
+        done = Signal(str)
+        failed = Signal(str)
+
+        def __init__(self, release: dict[str, str], target: str) -> None:
+            super().__init__()
+            self.release = release
+            self.target = target
+
+        def run(self) -> None:
+            try:
+                import updater
+
+                updater.install(self.release, self.target)
+                self.done.emit(self.release["version"])
+            except Exception as exc:
+                self.failed.emit(str(exc))
+
     class MainWindow(QMainWindow):
         def __init__(self) -> None:
             super().__init__()
@@ -717,8 +756,13 @@ def run_gui() -> int:
             self.setup_btn = QPushButton("Run Setup")
             self.setup_btn.setObjectName("ghost")
             self.setup_btn.clicked.connect(self._run_setup)
+            self.update_btn = QPushButton("Update Available")
+            self.update_btn.setObjectName("ghost")
+            self.update_btn.setVisible(False)
+            self.update_btn.clicked.connect(self._install_update)
             actions.addWidget(self.play_btn)
             actions.addWidget(self.setup_btn)
+            actions.addWidget(self.update_btn)
             actions.addStretch(1)
             hv.addLayout(actions)
 
@@ -846,8 +890,49 @@ def run_gui() -> int:
             self.stack.addWidget(log_area)
 
             self._ready_for_autosave = True
+            self._pending_update: dict[str, str] | None = None
             self._sync_chips()
             self._sync_setup_state()
+            self._check_updates()
+
+        def _check_updates(self) -> None:
+            if not os.environ.get("APPIMAGE") or self.version in ("", "dev"):
+                return
+            self._upd_check = UpdateCheckWorker(self.version)
+            self._upd_check.found.connect(self._on_update_found)
+            self._upd_check.start()
+
+        def _on_update_found(self, rel: dict[str, str]) -> None:
+            self._pending_update = rel
+            self.update_btn.setText(f"Update to {rel['version']}")
+            self.update_btn.setVisible(True)
+            self.status_lbl.setText(f"Update {rel['version']} available")
+
+        def _install_update(self) -> None:
+            appimage = os.environ.get("APPIMAGE", "")
+            if not self._pending_update or not appimage:
+                return
+            self.update_btn.setEnabled(False)
+            self.play_btn.setEnabled(False)
+            self.progress.setVisible(True)
+            self.status_lbl.setText(f"Downloading {self._pending_update['version']}…")
+            self._upd_install = UpdateInstallWorker(self._pending_update, appimage)
+            self._upd_install.done.connect(self._on_update_done)
+            self._upd_install.failed.connect(self._on_update_failed)
+            self._upd_install.start()
+
+        def _on_update_done(self, ver: str) -> None:
+            self.progress.setVisible(False)
+            self.play_btn.setEnabled(True)
+            self.update_btn.setVisible(False)
+            self.status_lbl.setText(f"Updated to {ver} — restart launcher to use the new version.")
+            QMessageBox.information(self, "Update installed", f"larp-xmem {ver} was verified and installed.\n\nRestart the AppImage to launch the new version.")
+
+        def _on_update_failed(self, err: str) -> None:
+            self.progress.setVisible(False)
+            self.play_btn.setEnabled(True)
+            self.update_btn.setEnabled(True)
+            self.status_lbl.setText(f"Update failed: {err}")
 
         def _on_setting_changed(self, *_args: object) -> None:
             if not getattr(self, "_ready_for_autosave", False):
