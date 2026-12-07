@@ -1086,6 +1086,17 @@ def run_gui() -> int:
             cfg = self._collect_cfg()
             cfg.save(CONFIG_PATH)
             env = os.environ.copy()
+            # When running inside a PyInstaller-bundled AppImage, strip Python/Qt
+            # runtime overrides so host Python tools like /usr/bin/umu-run use
+            # the system Python environment instead of the bundled _internal dir.
+            if getattr(sys, "frozen", False) or os.environ.get("APPIMAGE"):
+                for var in ("PYTHONHOME", "PYTHONPATH", "PYTHONNOUSERSITE", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+                    env.pop(var, None)
+                orig_ld = env.pop("LD_LIBRARY_PATH_ORIG", None)
+                if orig_ld is not None:
+                    env["LD_LIBRARY_PATH"] = orig_ld
+                else:
+                    env.pop("LD_LIBRARY_PATH", None)
             env.update(cfg.to_env_dict())
             self.proc = QProcess(self)
             self.proc.setProcessChannelMode(QProcess.MergedChannels)
