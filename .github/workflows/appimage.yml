@@ -30,6 +30,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld llvm python3-pip python3-venv libfuse2t64 patchelf curl unzip
+          # Ubuntu installs versioned clang-cl-18 without an unversioned clang-cl symlink.
+          command -v clang-cl >/dev/null || sudo ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
           # Install DirectXShaderCompiler (dxc) for replacement shaders (authenticated via gh to avoid 403 rate limits)
           mkdir -p "$RUNNER_TEMP/dxc"
           gh release download -R microsoft/DirectXShaderCompiler --pattern 'linux_dxc_*.tar.gz' -D "$RUNNER_TEMP/dxc"
