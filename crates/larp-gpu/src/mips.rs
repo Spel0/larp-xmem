@@ -535,12 +535,22 @@ unsafe impl Send for Op {}
 
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 
+static OPS_NONEMPTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn queue(ops: impl IntoIterator<Item = Op>) {
-    OPS.lock().unwrap_or_else(|e| e.into_inner()).extend(ops);
+    let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = queued.len();
+    queued.extend(ops);
+    if queued.len() > before {
+        OPS_NONEMPTY.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// What waits for the submission about to start, in order.
 pub(crate) fn take() -> Vec<Op> {
+    if !OPS_NONEMPTY.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return Vec::new();
+    }
     std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -1537,6 +1547,9 @@ fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
     crate::texevents::handle_shows(handle, r.key, first, shape, hosted);
     queued.extend(ops);
+    if !queued.is_empty() {
+        OPS_NONEMPTY.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// A plain image of a texture's level ([`cpu_image`]: level 0;
@@ -1798,7 +1811,21 @@ pub(crate) fn kept_bytes() -> u64 {
 /// The store's look at the card's memory once a submission
 /// (`Host::mips_send`).
 pub(crate) fn submission() {
-    with_mips(|m| m.store.trim());
+    static LAST_TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    let frame = crate::frame::current();
+    if LAST_TRIM_FRAME.load(std::sync::atomic::Ordering::Relaxed) == frame {
+        return;
+    }
+    // Non-blocking try_lock: if a background texture-streaming thread holds
+    // `MIPS`, defer the once-per-frame trim to the next submission instead of
+    // stalling the GPU submit thread for several milliseconds.
+    let Ok(mut guard) = MIPS.try_lock() else {
+        return;
+    };
+    if let Some(m) = guard.as_mut() {
+        m.store.trim();
+    }
+    LAST_TRIM_FRAME.store(frame, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
@@ -2003,6 +2030,9 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
             crate::texevents::handle_shows(handle, key, 0, shape.clone(), hosted.clone());
             queued.extend(ops);
+            if !queued.is_empty() {
+                OPS_NONEMPTY.store(true, std::sync::atomic::Ordering::Release);
+            }
         }
         handle
     });
