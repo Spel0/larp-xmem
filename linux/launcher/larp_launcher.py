@@ -112,9 +112,13 @@ def detect_protons(current: str = "") -> list[tuple[str, str]]:
     roots = [
         home / ".steam/root/compatibilitytools.d",
         home / ".local/share/Steam/compatibilitytools.d",
+        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d",
+        home / "snap/steam/common/.local/share/Steam/compatibilitytools.d",
         Path("/usr/share/steam/compatibilitytools.d"),
         home / ".steam/root/steamapps/common",
         home / ".local/share/Steam/steamapps/common",
+        home / ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common",
+        home / "snap/steam/common/.local/share/Steam/steamapps/common",
     ]
     found: list[tuple[str, str]] = [("Auto-detect (default)", "")]
     seen: set[Path] = set()
