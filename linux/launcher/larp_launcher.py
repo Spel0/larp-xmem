@@ -681,10 +681,18 @@ def run_gui() -> int:
             gh.addWidget(browse_btn)
             p_paths.add("Game Executable", "Path to your Xbox Series title executable (also loads backdrop art).", game_wrap)
 
+            home_wrap = QWidget()
+            hh = QHBoxLayout(home_wrap)
+            hh.setContentsMargins(0, 0, 0, 0)
             self.home_edit = QLineEdit(self.cfg.larp_home)
-            self.home_edit.setMinimumWidth(360)
+            self.home_edit.setMinimumWidth(300)
             self.home_edit.textChanged.connect(self._on_home_changed)
-            p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", self.home_edit)
+            home_browse = QPushButton("Browse…")
+            home_browse.setObjectName("ghost")
+            home_browse.clicked.connect(self._browse_home)
+            hh.addWidget(self.home_edit)
+            hh.addWidget(home_browse)
+            p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", home_wrap)
 
             proton_wrap = QWidget()
             ph = QHBoxLayout(proton_wrap)
@@ -779,6 +787,11 @@ def run_gui() -> int:
             if folder:
                 self._populate_protons(folder)
                 self._on_setting_changed()
+
+        def _browse_home(self) -> None:
+            folder = QFileDialog.getExistingDirectory(self, "Select Runtime Home Folder", self.home_edit.text().strip())
+            if folder:
+                self.home_edit.setText(folder)
 
         def _browse_game(self) -> None:
             path, _ = QFileDialog.getOpenFileName(self, "Select Game Executable", "", "Executables (*.exe);;All Files (*)")
