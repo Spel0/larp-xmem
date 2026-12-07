@@ -45,6 +45,12 @@ FRAME_CAPS = [
 ]
 TEX_DETAILS = ["full", "1 level down", "2 levels down"]
 STREAM_BUDGETS = ["auto", "4096", "6144", "8192", "10240"]
+PROMPT_STYLES = [
+    ("Auto-detect", "auto"),
+    ("Keyboard & Mouse", "keys"),
+    ("PlayStation", "playstation"),
+    ("Xbox", "xbox"),
+]
 
 ACCENT = "#ff5c8a"
 ACCENT2 = "#ffa14d"
@@ -181,6 +187,7 @@ class LauncherConfig:
     frame_rate: str = ""
     texture_detail: str = "full"
     stream_budget: str = "auto"
+    prompts: str = "auto"
     extra: dict[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -216,6 +223,7 @@ class LauncherConfig:
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
+        cfg.prompts = raw.pop("LARP_PROMPTS", "") or "auto"
         cfg.extra = raw
         return cfg
 
@@ -243,6 +251,10 @@ class LauncherConfig:
             env["LARP_STREAM_BUDGET"] = self.stream_budget
         else:
             env.pop("LARP_STREAM_BUDGET", None)
+        if self.prompts and self.prompts != "auto":
+            env["LARP_PROMPTS"] = self.prompts
+        else:
+            env.pop("LARP_PROMPTS", None)
         # Proven Linux/RADV defaults (CPU affinity, async compute, and recomp
         # are already enabled automatically inside larp.exe).
         env.setdefault("LARP_RADV_TRANSFER_QUEUE", "1")
@@ -277,6 +289,7 @@ def run_selftest() -> int:
             frame_rate="60",
             stream_budget="6144",
             texture_detail="1 level down",
+            prompts="playstation",
         )
         cfg.save(p)
         loaded = LauncherConfig.load(p)
@@ -284,6 +297,7 @@ def run_selftest() -> int:
         assert loaded.frame_rate == "60"
         assert loaded.stream_budget == "6144"
         assert loaded.texture_detail == "1 level down"
+        assert loaded.prompts == "playstation"
         env = loaded.to_env_dict()
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "1"
     print("larp_launcher selftest: OK")
@@ -878,6 +892,15 @@ def run_gui() -> int:
             self.budget_cb.setCurrentText(self.cfg.stream_budget)
             self.budget_cb.currentTextChanged.connect(self._on_setting_changed)
             g_pace.add("Stream Budget (MB)", "Caps streamed texture VRAM via --stream-budget.", self.budget_cb)
+
+            g_ctrl = group(gv, "Controls")
+            self.prompts_cb = ComboBox()
+            for lbl, val in PROMPT_STYLES:
+                self.prompts_cb.addItem(lbl, val)
+            p_idx = next((i for i, (_, v) in enumerate(PROMPT_STYLES) if v == self.cfg.prompts), 0)
+            self.prompts_cb.setCurrentIndex(p_idx)
+            self.prompts_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_ctrl.add("Button Prompts", "In-game button icon style (LARP_PROMPTS).", self.prompts_cb)
             gv.addStretch(1)
             self.stack.addWidget(gfx_area)
 
@@ -1068,6 +1091,7 @@ def run_gui() -> int:
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
+            self.cfg.prompts = str(self.prompts_cb.currentData() or "auto")
             return self.cfg
 
         def _is_running(self) -> bool:
