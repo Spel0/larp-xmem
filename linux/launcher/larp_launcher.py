@@ -155,8 +155,9 @@ def check_setup(larp_home: str) -> tuple[bool, list[str]]:
     sys32 = home / "pfx/pfx/drive_c/windows/system32"
     if not (home / "pfx").is_dir():
         missing.append("Proton prefix")
-    if not (sys32 / "d3dcompiler_47.dll").is_file():
-        missing.append("d3dcompiler_47.dll")
+    dll = sys32 / "d3dcompiler_47.dll"
+    if not dll.is_file() or dll.stat().st_size < 1_000_000:
+        missing.append("native d3dcompiler_47.dll")
     fsr_dir = home / "fsr"
     if not (fsr_dir / "amd_fidelityfx_loader_dx12.dll").is_file():
         missing.append("FSR DLLs")
@@ -613,25 +614,25 @@ def run_gui() -> int:
             self.res_cb.setEditable(True)
             self.res_cb.addItems(RESOLUTIONS)
             self.res_cb.setCurrentText(self.cfg.resolution)
-            self.res_cb.currentTextChanged.connect(self._sync_chips)
+            self.res_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Resolution", "Supports native 21:9 (3440x1440) and 32:9 (5120x1440) ultrawide.", self.res_cb)
 
             self.up_cb = QComboBox()
             self.up_cb.addItems(UPSCALERS)
             self.up_cb.setCurrentText(self.cfg.upscaler)
-            self.up_cb.currentTextChanged.connect(self._sync_chips)
+            self.up_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Upscaler", "FSR 4 recommended on AMD RDNA.", self.up_cb)
 
             self.scale_cb = QComboBox()
             self.scale_cb.addItems(SCALES)
             self.scale_cb.setCurrentText(self.cfg.upscaler_scale)
-            self.scale_cb.currentTextChanged.connect(self._sync_chips)
+            self.scale_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Upscaler Quality", "Quality for sharpest image; Balanced for +20% GPU headroom.", self.scale_cb)
 
             self.fg_cb = QComboBox()
             self.fg_cb.addItems(FG_MODES)
             self.fg_cb.setCurrentText(self.cfg.frame_gen)
-            self.fg_cb.currentTextChanged.connect(self._sync_chips)
+            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Frame Generation", "2x FSR/DLSS frame generation (doubles displayed smoothness).", self.fg_cb)
 
             g_pace = group(gv, "Frame Pacing & VRAM Control")
@@ -640,18 +641,20 @@ def run_gui() -> int:
                 self.cap_cb.addItem(lbl, val)
             cap_idx = next((i for i, (_, v) in enumerate(FRAME_CAPS) if v == self.cfg.frame_rate), 0)
             self.cap_cb.setCurrentIndex(cap_idx)
-            self.cap_cb.currentIndexChanged.connect(self._sync_chips)
+            self.cap_cb.currentIndexChanged.connect(self._on_setting_changed)
             g_pace.add("Frame Rate Cap", "Lock just below average real FPS for a flat, stutter-free frame-time graph.", self.cap_cb)
 
             self.tex_cb = QComboBox()
             self.tex_cb.addItems(TEX_DETAILS)
             self.tex_cb.setCurrentText(self.cfg.texture_detail)
+            self.tex_cb.currentTextChanged.connect(self._on_setting_changed)
             g_pace.add("Texture Detail", "Lower by 1 level to save 1.5–3 GB VRAM on tighter GPUs.", self.tex_cb)
 
             self.budget_cb = QComboBox()
             self.budget_cb.setEditable(True)
             self.budget_cb.addItems(STREAM_BUDGETS)
             self.budget_cb.setCurrentText(self.cfg.stream_budget)
+            self.budget_cb.currentTextChanged.connect(self._on_setting_changed)
             g_pace.add("Stream Budget (MB)", "Caps streamed texture VRAM via --stream-budget.", self.budget_cb)
             gv.addStretch(1)
             self.stack.addWidget(gfx_area)
@@ -665,7 +668,7 @@ def run_gui() -> int:
             gh.setContentsMargins(0, 0, 0, 0)
             self.game_edit = QLineEdit(self.cfg.game_exe)
             self.game_edit.setMinimumWidth(300)
-            self.game_edit.textChanged.connect(lambda t: self.bg.set_game_art(t.strip()))
+            self.game_edit.textChanged.connect(self._on_game_changed)
             browse_btn = QPushButton("Browse…")
             browse_btn.setObjectName("ghost")
             browse_btn.clicked.connect(self._browse_game)
@@ -675,7 +678,7 @@ def run_gui() -> int:
 
             self.home_edit = QLineEdit(self.cfg.larp_home)
             self.home_edit.setMinimumWidth(360)
-            self.home_edit.textChanged.connect(lambda _t: self._sync_setup_state())
+            self.home_edit.textChanged.connect(self._on_home_changed)
             p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", self.home_edit)
 
             proton_wrap = QWidget()
@@ -684,6 +687,7 @@ def run_gui() -> int:
             self.proton_cb = QComboBox()
             self.proton_cb.setMinimumWidth(280)
             self._populate_protons(self.cfg.proton_path)
+            self.proton_cb.currentIndexChanged.connect(self._on_setting_changed)
             proton_browse = QPushButton("Custom…")
             proton_browse.setObjectName("ghost")
             proton_browse.clicked.connect(self._browse_proton)
@@ -692,13 +696,9 @@ def run_gui() -> int:
             p_paths.add("Proton Build", "Auto-detected from Steam & compatibilitytools.d, or pick a custom folder.", proton_wrap)
 
             save_row = QHBoxLayout()
-            save_btn = QPushButton("Save Settings")
-            save_btn.setObjectName("ghost")
-            save_btn.clicked.connect(self._save_only)
             self.repair_btn = QPushButton("Repair Setup")
             self.repair_btn.setObjectName("ghost")
             self.repair_btn.clicked.connect(self._run_setup)
-            save_row.addWidget(save_btn)
             save_row.addWidget(self.repair_btn)
             save_row.addStretch(1)
             lv.addLayout(save_row)
@@ -712,8 +712,23 @@ def run_gui() -> int:
             lv.addWidget(self.log_view, 1)
             self.stack.addWidget(log_area)
 
+            self._ready_for_autosave = True
             self._sync_chips()
             self._sync_setup_state()
+
+        def _on_setting_changed(self, *_args: object) -> None:
+            if not getattr(self, "_ready_for_autosave", False):
+                return
+            self._sync_chips()
+            self._collect_cfg().save(CONFIG_PATH)
+
+        def _on_game_changed(self, text: str) -> None:
+            self.bg.set_game_art(text.strip())
+            self._on_setting_changed()
+
+        def _on_home_changed(self, _text: str) -> None:
+            self._sync_setup_state()
+            self._on_setting_changed()
 
         def _sync_setup_state(self) -> None:
             ready, missing = check_setup(self.home_edit.text().strip() or self.cfg.larp_home)
@@ -758,6 +773,7 @@ def run_gui() -> int:
             folder = QFileDialog.getExistingDirectory(self, "Select Custom Proton Directory", "")
             if folder:
                 self._populate_protons(folder)
+                self._on_setting_changed()
 
         def _browse_game(self) -> None:
             path, _ = QFileDialog.getOpenFileName(self, "Select Game Executable", "", "Executables (*.exe);;All Files (*)")
@@ -777,11 +793,6 @@ def run_gui() -> int:
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             return self.cfg
-
-        def _save_only(self) -> None:
-            self._collect_cfg().save(CONFIG_PATH)
-            self.status_lbl.setText(f"Saved settings to {CONFIG_PATH}")
-            self.log_view.appendPlainText(f"Saved settings to {CONFIG_PATH}")
 
         def _start_script(self, script: Path, args: list[str]) -> None:
             if not script.is_file():
