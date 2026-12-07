@@ -112,8 +112,12 @@ missing_tools=()
 if ! command -v umu-run >/dev/null 2>&1; then
   missing_tools+=(umu-run)
 fi
-if [[ "$SKIP_D3DCOMPILER" -eq 0 ]] && ! command -v winetricks >/dev/null 2>&1; then
-  missing_tools+=(winetricks)
+if [[ "$SKIP_D3DCOMPILER" -eq 0 ]]; then
+  for tool in curl cabextract sha256sum; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      missing_tools+=("$tool")
+    fi
+  done
 fi
 
 if [[ "${#missing_tools[@]}" -gt 0 ]]; then
@@ -158,31 +162,21 @@ if [[ ! -f "$WINEPREFIX/pfx/system.reg" ]]; then
 fi
 
 if [[ "$SKIP_D3DCOMPILER" -eq 0 ]]; then
-  if [[ "$FORCE_D3DCOMPILER" -eq 1 ]] || ! larp_has_native_d3dcompiler; then
-    printf 'Installing native Microsoft d3dcompiler_47.dll into %s/pfx (for host ray tracing)...\n' "$WINEPREFIX"
-    WINEPREFIX="$WINEPREFIX/pfx" winetricks -q d3dcompiler_47
-  else
-    printf 'Native d3dcompiler_47.dll already present in %s/pfx.\n' "$WINEPREFIX"
-  fi
-  if larp_has_old_d3dcompiler; then
+  if [[ "$FORCE_D3DCOMPILER" -eq 1 ]] || ! larp_has_native_d3dcompiler || larp_has_old_d3dcompiler; then
     (
       set -e
-      for tool in curl cabextract sha256sum; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-          printf 'error: %s is required to update the outdated d3dcompiler_47.dll.\n' "$tool" >&2
-          exit 1
-        fi
-      done
       tmp="$(mktemp -d)"
       trap 'rm -rf "$tmp"' EXIT
-      printf 'Updating the 2013 d3dcompiler_47.dll to the Microsoft Windows SDK version...\n'
+      printf 'Downloading native Microsoft Windows SDK d3dcompiler_47.dll into %s/pfx (for host ray tracing)...\n' "$WINEPREFIX"
       curl -fsSL 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/Installers/61d57a7a82309cd161a854a6f4619e52.cab' -o "$tmp/compiler.cab"
       cabextract -q -L -F fil3585cb2ea5db13cc0838f8d06b5c9679 -d "$tmp" "$tmp/compiler.cab"
       printf '%s  %s\n' '3e56c1a0867aa04cbca948b3664fcac5d51275865cd044a45a3fd6ce636ee914' "$tmp/fil3585cb2ea5db13cc0838f8d06b5c9679" | sha256sum -c -
-      dll="$(larp_wine_system32_dir)/d3dcompiler_47.dll"
-      cp -n "$dll" "$dll.old-2013"
-      cp "$tmp/fil3585cb2ea5db13cc0838f8d06b5c9679" "$dll"
+      sys32="$(larp_wine_system32_dir)"
+      mkdir -p "$sys32"
+      cp "$tmp/fil3585cb2ea5db13cc0838f8d06b5c9679" "$sys32/d3dcompiler_47.dll"
     )
+  else
+    printf 'Native d3dcompiler_47.dll already present in %s/pfx.\n' "$WINEPREFIX"
   fi
 fi
 
