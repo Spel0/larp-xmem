@@ -24,7 +24,7 @@ app="$work/AppDir"
 mkdir -p "$app/usr/bin" "$app/usr/linux" "$app/usr/target/x86_64-pc-windows-msvc/release" "$app/usr/target/shader-replace"
 
 cp -a "$work/dist/larp-xmem" "$app/usr/bin/"
-cp "$repo/linux/run.sh" "$repo/linux/setup.sh" "$app/usr/linux/"
+cp "$repo/linux/run.sh" "$repo/linux/setup.sh" "$repo/linux/common.sh" "$app/usr/linux/"
 chmod +x "$app/usr/linux/run.sh" "$app/usr/linux/setup.sh"
 cp "$exe" "$app/usr/target/x86_64-pc-windows-msvc/release/larp.exe"
 cp -a "$shaders/." "$app/usr/target/shader-replace/"

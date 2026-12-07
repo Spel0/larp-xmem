@@ -355,7 +355,7 @@ def run_gui() -> int:
             args: list[str] = []
             budget = self.budget_cb.currentText().strip()
             if budget and budget != "auto" and budget.isdigit():
-                args.extend(["--stream-budget", budget])
+                args.extend(["--", "--stream-budget", budget])
             self._start_script(LAUNCH_ROOT / "linux/run.sh", args)
 
         def _run_setup(self) -> None:
