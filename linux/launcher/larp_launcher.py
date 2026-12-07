@@ -106,6 +106,44 @@ def key_art_paths(game_exe: str) -> list[Path]:
     return [game_dir / "xbs_splash.png", game_dir / "xbs_logo_480.png"]
 
 
+def detect_protons(current: str = "") -> list[tuple[str, str]]:
+    """Auto-detects Steam Proton and compatibilitytools.d installations."""
+    home = Path.home()
+    roots = [
+        home / ".steam/root/compatibilitytools.d",
+        home / ".local/share/Steam/compatibilitytools.d",
+        Path("/usr/share/steam/compatibilitytools.d"),
+        home / ".steam/root/steamapps/common",
+        home / ".local/share/Steam/steamapps/common",
+    ]
+    found: list[tuple[str, str]] = [("Auto-detect (default)", "")]
+    seen: set[Path] = set()
+    if current:
+        cp = Path(current).expanduser()
+        if cp.is_dir():
+            resolved = cp.resolve()
+            seen.add(resolved)
+            found.append((f"{cp.name} (custom)", str(cp)))
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name.lower(), reverse=True)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            if not (entry / "proton").is_file():
+                continue
+            resolved = entry.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            found.append((entry.name, str(entry)))
+    return found
+
+
 def check_setup(larp_home: str) -> tuple[bool, list[str]]:
     """Checks whether the Proton prefix, native d3dcompiler_47, and FSR DLLs are in place."""
     home = Path(larp_home).expanduser()
@@ -502,7 +540,7 @@ def run_gui() -> int:
             self.nav_group = QButtonGroup(self)
             self.nav_group.setExclusive(True)
             self.stack = QStackedWidget()
-            for idx, name in enumerate(["PLAY", "GRAPHICS", "PATHS & LOGS"]):
+            for idx, name in enumerate(["PLAY", "GRAPHICS", "SYSTEM"]):
                 btn = QPushButton(name)
                 btn.setObjectName("nav")
                 btn.setCheckable(True)
@@ -614,9 +652,9 @@ def run_gui() -> int:
             gv.addStretch(1)
             self.stack.addWidget(gfx_area)
 
-            # Page 2: Paths & Logs
-            log_area, lv = make_page("Paths & Logs", "Executable locations (saved to ~/.config/larp/linux.env) and live output.")
-            p_paths = group(lv, "Locations")
+            # Page 2: System
+            log_area, lv = make_page("System", "Game & runtime locations, Proton selection, setup repair, and live console.")
+            p_paths = group(lv, "Game & Runtime")
 
             game_wrap = QWidget()
             gh = QHBoxLayout(game_wrap)
@@ -636,9 +674,18 @@ def run_gui() -> int:
             self.home_edit.textChanged.connect(lambda _t: self._sync_setup_state())
             p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", self.home_edit)
 
-            self.proton_edit = QLineEdit(self.cfg.proton_path)
-            self.proton_edit.setMinimumWidth(360)
-            p_paths.add("Proton Path (PROTONPATH)", "Leave blank to auto-detect, or point to Proton-CachyOS / GE-Proton.", self.proton_edit)
+            proton_wrap = QWidget()
+            ph = QHBoxLayout(proton_wrap)
+            ph.setContentsMargins(0, 0, 0, 0)
+            self.proton_cb = QComboBox()
+            self.proton_cb.setMinimumWidth(280)
+            self._populate_protons(self.cfg.proton_path)
+            proton_browse = QPushButton("Custom…")
+            proton_browse.setObjectName("ghost")
+            proton_browse.clicked.connect(self._browse_proton)
+            ph.addWidget(self.proton_cb)
+            ph.addWidget(proton_browse)
+            p_paths.add("Proton Build", "Auto-detected from Steam & compatibilitytools.d, or pick a custom folder.", proton_wrap)
 
             save_row = QHBoxLayout()
             save_btn = QPushButton("Save Settings")
@@ -693,6 +740,21 @@ def run_gui() -> int:
                 self.chips_row.addWidget(label(text, "chip"))
             self.chips_row.addStretch(1)
 
+        def _populate_protons(self, selected: str) -> None:
+            self.proton_cb.clear()
+            items = detect_protons(selected)
+            sel_idx = 0
+            for i, (lbl, path) in enumerate(items):
+                self.proton_cb.addItem(lbl, path)
+                if selected and path and Path(path).expanduser() == Path(selected).expanduser():
+                    sel_idx = i
+            self.proton_cb.setCurrentIndex(sel_idx)
+
+        def _browse_proton(self) -> None:
+            folder = QFileDialog.getExistingDirectory(self, "Select Custom Proton Directory", "")
+            if folder:
+                self._populate_protons(folder)
+
         def _browse_game(self) -> None:
             path, _ = QFileDialog.getOpenFileName(self, "Select Game Executable", "", "Executables (*.exe);;All Files (*)")
             if path:
@@ -701,7 +763,7 @@ def run_gui() -> int:
         def _collect_cfg(self) -> LauncherConfig:
             self.cfg.game_exe = self.game_edit.text().strip()
             self.cfg.larp_home = self.home_edit.text().strip()
-            self.cfg.proton_path = self.proton_edit.text().strip()
+            self.cfg.proton_path = str(self.proton_cb.currentData() or "")
             self.cfg.resolution = self.res_cb.currentText().strip()
             self.cfg.upscaler = self.up_cb.currentText().strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
@@ -783,7 +845,7 @@ def run_gui() -> int:
             self.stop_btn.setVisible(False)
             self._sync_setup_state()
             if code != 0:
-                self.status_lbl.setText(f"Exited with code {code} — see Paths & Logs for details")
+                self.status_lbl.setText(f"Exited with code {code} — see System for details")
 
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
