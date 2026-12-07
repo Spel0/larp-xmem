@@ -285,8 +285,8 @@ def run_selftest() -> int:
 
 
 def run_gui() -> int:
-    from PySide6.QtCore import QProcess, Qt, QTimer
-    from PySide6.QtGui import QColor, QCursor, QIcon, QLinearGradient, QPainter, QPixmap, QRadialGradient
+    from PySide6.QtCore import QEasingCurve, QPointF, QProcess, QRectF, QSize, Qt, QTimer, QVariantAnimation
+    from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
     from PySide6.QtWidgets import (
         QApplication,
         QButtonGroup,
@@ -461,6 +461,128 @@ def run_gui() -> int:
         l.setWordWrap(wrap)
         return l
 
+    class PlayStopButton(QPushButton):
+        """Animated PLAY <-> STOP button using the launcher's neon pink/amber palette.
+
+        Smoothly interpolates the gradient fill, text color, label cross-fade,
+        and morphs the vector Play triangle into a Stop square over 260ms.
+        """
+
+        def __init__(self) -> None:
+            super().__init__("PLAY")
+            self._t = 0.0  # 0.0 = PLAY, 1.0 = STOP
+            self._hover = False
+            self.setCursor(Qt.PointingHandCursor)
+            self.setMinimumSize(216, 56)
+            self._anim = QVariantAnimation(self)
+            self._anim.setDuration(260)
+            self._anim.setEasingCurve(QEasingCurve.OutCubic)
+            self._anim.valueChanged.connect(self._on_anim)
+
+        def _on_anim(self, val: object) -> None:
+            self._t = float(val)
+            self.update()
+
+        def set_running(self, running: bool) -> None:
+            target = 1.0 if running else 0.0
+            if abs(self._t - target) < 0.001 and self._anim.state() != QVariantAnimation.Running:
+                return
+            self._anim.stop()
+            self._anim.setStartValue(self._t)
+            self._anim.setEndValue(target)
+            self._anim.start()
+
+        def enterEvent(self, event: object) -> None:
+            self._hover = True
+            self.update()
+            super().enterEvent(event)
+
+        def leaveEvent(self, event: object) -> None:
+            self._hover = False
+            self.update()
+            super().leaveEvent(event)
+
+        @staticmethod
+        def _lerp_color(a: QColor, b: QColor, t: float) -> QColor:
+            return QColor(
+                int(a.red() + (b.red() - a.red()) * t),
+                int(a.green() + (b.green() - a.green()) * t),
+                int(a.blue() + (b.blue() - a.blue()) * t),
+                int(a.alpha() + (b.alpha() - a.alpha()) * t),
+            )
+
+        def paintEvent(self, _event: object) -> None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            t = self._t
+            rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+
+            # PLAY: #ff5c8a -> #ffa14d | STOP: #7a1c38 -> #ff5c8a (same neon palette)
+            c0_play = QColor("#ff7aa0" if self._hover else ACCENT)
+            c1_play = QColor("#ffb56e" if self._hover else ACCENT2)
+            c0_stop = QColor("#9e2248" if self._hover else "#7a1c38")
+            c1_stop = QColor("#ff7aa0" if self._hover else ACCENT)
+
+            grad = QLinearGradient(rect.left(), 0, rect.right(), 0)
+            grad.setColorAt(0.0, self._lerp_color(c0_play, c0_stop, t))
+            grad.setColorAt(1.0, self._lerp_color(c1_play, c1_stop, t))
+
+            path = QPainterPath()
+            path.addRoundedRect(rect, 4.0, 4.0)
+            p.fillPath(path, grad)
+
+            if t > 0.01:
+                border = QColor(ACCENT)
+                border.setAlpha(int(180 * t))
+                p.setPen(QPen(border, 1.5))
+                p.drawPath(path)
+
+            fg = self._lerp_color(QColor("#1a0a10"), QColor("#ffffff"), t)
+            p.setPen(Qt.NoPen)
+            p.setBrush(fg)
+
+            # Morph Play triangle -> Stop square (4-vertex polygon interpolation)
+            cx = rect.center().x() - 48.0
+            cy = rect.center().y()
+            r = 7.5
+            play_pts = [
+                QPointF(cx - r * 0.65, cy - r),
+                QPointF(cx + r * 0.95, cy),
+                QPointF(cx + r * 0.95, cy),
+                QPointF(cx - r * 0.65, cy + r),
+            ]
+            stop_pts = [
+                QPointF(cx - r * 0.8, cy - r * 0.8),
+                QPointF(cx + r * 0.8, cy - r * 0.8),
+                QPointF(cx + r * 0.8, cy + r * 0.8),
+                QPointF(cx - r * 0.8, cy + r * 0.8),
+            ]
+            morphed = QPolygonF(
+                [
+                    QPointF(
+                        a.x() + (b.x() - a.x()) * t,
+                        a.y() + (b.y() - a.y()) * t,
+                    )
+                    for a, b in zip(play_pts, stop_pts)
+                ]
+            )
+            p.drawPolygon(morphed)
+
+            font = QFont("Inter", 14, QFont.ExtraBold)
+            font.setLetterSpacing(QFont.AbsoluteSpacing, 4.0)
+            p.setFont(font)
+            text_rect = rect.adjusted(24.0, 0.0, 0.0, 0.0)
+            if t < 0.99:
+                c_play = QColor(fg)
+                c_play.setAlpha(int(255 * (1.0 - t)))
+                p.setPen(c_play)
+                p.drawText(text_rect.translated(0.0, -t * 10.0), Qt.AlignCenter, "PLAY")
+            if t > 0.01:
+                c_stop = QColor(fg)
+                c_stop.setAlpha(int(255 * t))
+                p.setPen(c_stop)
+                p.drawText(text_rect.translated(0.0, (1.0 - t) * 10.0), Qt.AlignCenter, "STOP")
+
     class Rows(QFrame):
         """Frosted settings card: title & description left, control right."""
 
@@ -590,9 +712,7 @@ def run_gui() -> int:
 
             actions = QHBoxLayout()
             actions.setSpacing(12)
-            self.play_btn = QPushButton("PLAY")
-            self.play_btn.setObjectName("play")
-            self.play_btn.setCursor(Qt.PointingHandCursor)
+            self.play_btn = PlayStopButton()
             self.play_btn.clicked.connect(self._on_play_clicked)
             self.setup_btn = QPushButton("Run Setup")
             self.setup_btn.setObjectName("ghost")
@@ -838,7 +958,7 @@ def run_gui() -> int:
             self.proc.setWorkingDirectory(str(LAUNCH_ROOT))
             self.proc.readyReadStandardOutput.connect(self._on_output)
             self.proc.finished.connect(self._on_finished)
-            self.play_btn.setText("STOP")
+            self.play_btn.set_running(True)
             self.play_btn.setEnabled(True)
             self.setup_btn.setEnabled(False)
             self.repair_btn.setEnabled(False)
@@ -903,7 +1023,7 @@ def run_gui() -> int:
                 self.log_view.appendPlainText(
                     "Tip: check the error above. If setup failed, try Repair Setup on the System tab."
                 )
-            self.play_btn.setText("PLAY")
+            self.play_btn.set_running(False)
             self.play_btn.setEnabled(True)
             self.setup_btn.setEnabled(True)
             self.repair_btn.setEnabled(True)
