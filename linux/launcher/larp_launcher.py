@@ -79,9 +79,7 @@ QComboBox:hover, QLineEdit:hover { border-color: rgba(255,255,255,0.32); }
 QComboBox:focus, QLineEdit:focus { border-color: """ + ACCENT + """; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: none;
     border-left: 1px solid rgba(255,255,255,0.10); }
-QComboBox::down-arrow { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent;
-    border-top: 6px solid rgba(238,240,243,0.78); margin-right: 1px; }
-QComboBox::down-arrow:on { border-top: none; border-bottom: 6px solid """ + ACCENT + """; }
+QComboBox::down-arrow { image: none; width: 0; height: 0; }
 QComboBox QAbstractItemView { background: #17181e; border: 1px solid #2c2e37; selection-background-color: #3a2230;
     outline: none; padding: 4px; }
 QPushButton#ghost { background: rgba(10,10,14,0.55); border: 1px solid rgba(255,255,255,0.22); border-radius: 4px;
@@ -469,6 +467,44 @@ def run_gui() -> int:
         l.setWordWrap(wrap)
         return l
 
+    class ComboBox(QComboBox):
+        """QComboBox with a crisp anti-aliased vector chevron arrow."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._open = False
+
+        def showPopup(self) -> None:
+            self._open = True
+            self.update()
+            super().showPopup()
+
+        def hidePopup(self) -> None:
+            self._open = False
+            self.update()
+            super().hidePopup()
+
+        def paintEvent(self, event: object) -> None:
+            super().paintEvent(event)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            cx = self.width() - 13.0
+            cy = self.height() / 2.0
+            pen = QPen(QColor(ACCENT) if self._open else QColor(238, 240, 243, 210), 1.8)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            path = QPainterPath()
+            if self._open:
+                path.moveTo(cx - 4.0, cy + 2.0)
+                path.lineTo(cx, cy - 2.5)
+                path.lineTo(cx + 4.0, cy + 2.0)
+            else:
+                path.moveTo(cx - 4.0, cy - 2.0)
+                path.lineTo(cx, cy + 2.5)
+                path.lineTo(cx + 4.0, cy - 2.0)
+            p.drawPath(path)
+
     class PlayStopButton(QPushButton):
         """Animated PLAY <-> STOP button using the launcher's neon pink/amber palette.
 
@@ -793,7 +829,7 @@ def run_gui() -> int:
             # Page 1: Graphics & VRAM
             gfx_area, gv = make_page("Graphics & VRAM", "Display output, FSR/DLSS scaling, frame pacing, and VRAM budget.")
             g_disp = group(gv, "Display & Upscaling")
-            self.res_cb = QComboBox()
+            self.res_cb = ComboBox()
             self.res_cb.setEditable(True)
             res_options = list(RESOLUTIONS)
             if self.cfg.resolution and self.cfg.resolution not in res_options:
@@ -803,26 +839,26 @@ def run_gui() -> int:
             self.res_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Resolution", "Supports native 21:9 (3440x1440) and 32:9 (5120x1440) ultrawide.", self.res_cb)
 
-            self.up_cb = QComboBox()
+            self.up_cb = ComboBox()
             self.up_cb.addItems(UPSCALERS)
             self.up_cb.setCurrentText(self.cfg.upscaler)
             self.up_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Upscaler", "FSR 4 recommended on AMD RDNA.", self.up_cb)
 
-            self.scale_cb = QComboBox()
+            self.scale_cb = ComboBox()
             self.scale_cb.addItems(SCALES)
             self.scale_cb.setCurrentText(self.cfg.upscaler_scale)
             self.scale_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Upscaler Quality", "Quality for sharpest image; Balanced for +20% GPU headroom.", self.scale_cb)
 
-            self.fg_cb = QComboBox()
+            self.fg_cb = ComboBox()
             self.fg_cb.addItems(FG_MODES)
             self.fg_cb.setCurrentText(self.cfg.frame_gen)
             self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Frame Generation", "2x FSR/DLSS frame generation (doubles displayed smoothness).", self.fg_cb)
 
             g_pace = group(gv, "Frame Pacing & VRAM Control")
-            self.cap_cb = QComboBox()
+            self.cap_cb = ComboBox()
             for lbl, val in FRAME_CAPS:
                 self.cap_cb.addItem(lbl, val)
             cap_idx = next((i for i, (_, v) in enumerate(FRAME_CAPS) if v == self.cfg.frame_rate), 0)
@@ -830,13 +866,13 @@ def run_gui() -> int:
             self.cap_cb.currentIndexChanged.connect(self._on_setting_changed)
             g_pace.add("Frame Rate Cap", "Lock just below average real FPS for a flat, stutter-free frame-time graph.", self.cap_cb)
 
-            self.tex_cb = QComboBox()
+            self.tex_cb = ComboBox()
             self.tex_cb.addItems(TEX_DETAILS)
             self.tex_cb.setCurrentText(self.cfg.texture_detail)
             self.tex_cb.currentTextChanged.connect(self._on_setting_changed)
             g_pace.add("Texture Detail", "Lower by 1 level to save 1.5–3 GB VRAM on tighter GPUs.", self.tex_cb)
 
-            self.budget_cb = QComboBox()
+            self.budget_cb = ComboBox()
             self.budget_cb.setEditable(True)
             self.budget_cb.addItems(STREAM_BUDGETS)
             self.budget_cb.setCurrentText(self.cfg.stream_budget)
@@ -878,7 +914,7 @@ def run_gui() -> int:
             proton_wrap = QWidget()
             ph = QHBoxLayout(proton_wrap)
             ph.setContentsMargins(0, 0, 0, 0)
-            self.proton_cb = QComboBox()
+            self.proton_cb = ComboBox()
             self.proton_cb.setMinimumWidth(280)
             self._populate_protons(self.cfg.proton_path)
             self.proton_cb.currentIndexChanged.connect(self._on_setting_changed)
