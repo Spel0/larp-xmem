@@ -171,7 +171,7 @@ class LauncherConfig:
     larp_home: str = str(Path.home() / ".local/share/larp")
     game_exe: str = ""
     proton_path: str = ""
-    resolution: str = "3440x1440"
+    resolution: str = ""
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
     frame_gen: str = "2x"
@@ -224,7 +224,7 @@ class LauncherConfig:
             env["LARP_GAME_EXE"] = self.game_exe
         if self.proton_path:
             env["PROTONPATH"] = self.proton_path
-        env["LARP_RESOLUTION"] = self.resolution
+        env["LARP_RESOLUTION"] = self.resolution or "1920x1080"
         env["LARP_UPSCALER"] = self.upscaler
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
         env["LARP_FRAME_GENERATION"] = self.frame_gen
@@ -687,6 +687,16 @@ def run_gui() -> int:
                 self.setWindowIcon(QIcon(str(icon_path)))
 
             self.cfg = LauncherConfig.load(CONFIG_PATH)
+            if not self.cfg.resolution:
+                screen = QApplication.primaryScreen()
+                if screen is not None:
+                    geo = screen.size()
+                    dpr = screen.devicePixelRatio()
+                    w = int(round(geo.width() * dpr))
+                    h = int(round(geo.height() * dpr))
+                    self.cfg.resolution = f"{w}x{h}" if w > 0 and h > 0 else "1920x1080"
+                else:
+                    self.cfg.resolution = "1920x1080"
             self.proc: QProcess | None = None
             self._launch_after_setup = False
 
@@ -781,7 +791,10 @@ def run_gui() -> int:
             g_disp = group(gv, "Display & Upscaling")
             self.res_cb = QComboBox()
             self.res_cb.setEditable(True)
-            self.res_cb.addItems(RESOLUTIONS)
+            res_options = list(RESOLUTIONS)
+            if self.cfg.resolution and self.cfg.resolution not in res_options:
+                res_options.insert(0, self.cfg.resolution)
+            self.res_cb.addItems(res_options)
             self.res_cb.setCurrentText(self.cfg.resolution)
             self.res_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Resolution", "Supports native 21:9 (3440x1440) and 32:9 (5120x1440) ultrawide.", self.res_cb)
