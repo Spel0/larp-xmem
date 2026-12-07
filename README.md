@@ -28,7 +28,7 @@ LARP_FRAME_GENERATION="2x"        # "off" or "2x"
 LARP_FRAME_GENERATOR="fsr"
 LARP_DISPLAY_MODE="borderless"
 
-# Recommended Linux / RADV / 5800X3D tuning
+# Recommended Linux / RADV / single-CCD SMT CPU tuning
 LARP_RADV_TRANSFER_QUEUE="1"
 LARP_CORES="spread"
 WINEDEBUG="-all"
@@ -72,7 +72,7 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440
 - **AVX2 + BMI2 BCPack/BC7 decoder (`larp-formats`):** Replaces scalar BCPack with a 16-lane AVX2 rANS + BMI2 fast BC7 decoder (2.5×–3.8× texture decompression throughput, bit-exact with scalar fallback).
 - **DirectStorage contiguous read merging:** Coalesces adjacent disk reads (≤4 MiB / ≤64 KiB gap), cutting Wine disk read syscalls ~2× during city streaming.
 - **RADV GPU & barrier improvements:** Flat `global_store`/`global_atomic` UAV barrier fence fix (`e60de8a`), redundant UAV/global barrier deduplication, RADV hardware SDMA transfer queue (`LARP_RADV_TRANSFER_QUEUE=1`), and opt-in true `D3D12_COMMAND_LIST_TYPE_COMPUTE` async compute (`LARP_ASYNC_COMPUTE=1`).
-- **Single-CCD physical-core thread spread (`LARP_CORES=spread`):** Spreads title worker & recording threads across distinct physical cores instead of SMT siblings on CPUs like the 5800X3D.
+- **Single-CCD physical-core thread spread (`LARP_CORES=spread`):** Spreads title worker & recording threads across distinct physical cores instead of SMT siblings on single-CCD SMT CPUs (6–8 core desktop/handheld CPUs).
 
 ---
 
@@ -81,7 +81,7 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440
 | Variable | Recommended | Why |
 |---|---|---|
 | `LARP_RADV_TRANSFER_QUEUE` | `1` | Unlocks RADV's hardware SDMA copy queue for host→GPU uploads (~2× lower frame time on AMD). |
-| `LARP_CORES` | `spread` | Avoids SMT sibling contention on single-CCD CPUs (5800X3D/7800X3D/9800X3D); use `ccd` on dual-CCD Ryzen. |
+| `LARP_CORES` | `spread` | Avoids SMT sibling contention on single-CCD SMT CPUs (6–8 core desktop/handheld); use `ccd` on dual-CCD CPUs. |
 | `LARP_UPSCALER` / `LARP_UPSCALER_SCALE` | `fsr` / `quality` | Native FSR 4 upscaling on RDNA 4. |
 | `LARP_FRAME_GENERATION` / `LARP_FRAME_GENERATOR` | `2x` / `fsr` | Smooth 50–60+ displayed FPS at 3440×1440 (set `off` when benchmarking real FPS). |
 | `LARP_ASYNC_COMPUTE` | `0` (opt-in `1`) | Real `COMPUTE` queue with RADV barrier sanitization; crash-free on RDNA 4, lowers VRAM ~0.6 GB. |
