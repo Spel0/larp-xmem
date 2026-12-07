@@ -441,7 +441,10 @@ pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -
             bound
         }
         None => {
-            let effective = if mode() == Mode::Spread {
+            // Auto-spread across distinct physical cores on symmetric CPUs when
+            // `Mode::Fast` (default) leaves `bound_to() == None`, as well as in
+            // explicit `Mode::Spread`. `LARP_CORES=free` / `title` bypasses this.
+            let effective = if matches!(mode(), Mode::Fast | Mode::Spread) {
                 match placed_spread(mask as u64) {
                     Placed::Host(mapped) => mapped as usize,
                     Placed::AsItIs | Placed::Dropped => mask,

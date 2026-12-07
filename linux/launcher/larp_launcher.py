@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """GUI launcher for larp-xmem on Linux (AMD RDNA / Proton).
 
-Styled after the Vice-xmem dark neon launcher, adapted cleanly for larp-xmem's
-env vars and CLI (`~/.config/larp/linux.env` shared with `./linux/run.sh`).
+Uses the Vice-xmem dark neon UI framework (two-layer cursor-following parallax
+key-art backdrop, top nav bar, frosted Rows cards, gradient PLAY button),
+cleanly tailored to larp-xmem (`~/.config/larp/linux.env` shared with
+`./linux/run.sh`). Proven performance optimizations (physical-core spread on
+symmetric CPUs, async compute, surgical native recompilation, RADV transfer
+queue) are enabled automatically by default.
+
 Supports `--selftest` for headless CI validation.
 """
 from __future__ import annotations
 
+import math
 import os
 import shlex
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,8 +30,19 @@ RESOLUTIONS = ["3440x1440", "2560x1440", "1920x1080", "3840x2160", "5120x1440", 
 UPSCALERS = ["fsr", "dlss", "none"]
 SCALES = ["quality", "balanced", "performance", "native"]
 FG_MODES = ["2x", "off"]
-CORE_MODES = ["spread", "auto", "ccd"]
-FRAME_CAPS = ["uncapped", "24", "30", "40", "48", "60"]
+FRAME_CAPS = [
+    ("Uncapped", ""),
+    ("30 fps", "30"),
+    ("40 fps", "40"),
+    ("45 fps", "45"),
+    ("60 fps", "60"),
+    ("72 fps", "72"),
+    ("90 fps", "90"),
+    ("120 fps", "120"),
+    ("144 fps", "144"),
+    ("165 fps", "165"),
+    ("240 fps", "240"),
+]
 TEX_DETAILS = ["full", "1 level down", "2 levels down"]
 STREAM_BUDGETS = ["auto", "4096", "6144", "8192", "10240"]
 
@@ -45,7 +63,7 @@ QPushButton#nav { background: transparent; border: none; border-bottom: 2px soli
 QPushButton#nav:hover { color: #ffffff; }
 QPushButton#nav:checked { color: #ffffff; border-bottom: 2px solid """ + ACCENT + """; }
 QLabel#herotitle { font-size: 30pt; font-weight: 800; color: #ffffff; }
-QLabel#herosub { font-size: 11pt; color: rgba(255,255,255,0.75); }
+QLabel#herosub { font-size: 11pt; color: rgba(255,255,255,0.78); }
 QLabel#pagetitle { font-size: 20pt; font-weight: 700; color: #ffffff; }
 QLabel#pagesub { color: rgba(255,255,255,0.65); }
 QLabel#group { font-size: 8.5pt; font-weight: 700; color: rgba(255,255,255,0.55); letter-spacing: 2px; }
@@ -81,6 +99,13 @@ QStackedWidget, QWidget#page { background: transparent; }
 """
 
 
+def key_art_paths(game_exe: str) -> list[Path]:
+    if not game_exe:
+        return []
+    game_dir = Path(game_exe).expanduser().parent
+    return [game_dir / "xbs_splash.png", game_dir / "xbs_logo_480.png"]
+
+
 @dataclass
 class LauncherConfig:
     larp_home: str = str(Path.home() / ".local/share/larp")
@@ -91,11 +116,7 @@ class LauncherConfig:
     upscaler_scale: str = "quality"
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
-    cores: str = "spread"
-    async_compute: bool = True
-    recomp: bool = True
-    radv_transfer_queue: bool = True
-    frame_rate: str = "uncapped"
+    frame_rate: str = ""
     texture_detail: str = "full"
     stream_budget: str = "auto"
     extra: dict[str, str] = field(default_factory=dict)
@@ -130,11 +151,7 @@ class LauncherConfig:
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
-        cfg.cores = raw.pop("LARP_CORES", cfg.cores)
-        cfg.async_compute = raw.pop("LARP_ASYNC_COMPUTE", "1") in ("1", "true", "on", "yes")
-        cfg.recomp = raw.pop("LARP_RECOMP", "1") in ("1", "true", "on", "yes")
-        cfg.radv_transfer_queue = raw.pop("LARP_RADV_TRANSFER_QUEUE", "1") in ("1", "true", "on", "yes")
-        cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "") or "uncapped"
+        cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
         cfg.extra = raw
@@ -152,14 +169,7 @@ class LauncherConfig:
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
-        if self.cores != "auto":
-            env["LARP_CORES"] = self.cores
-        else:
-            env.pop("LARP_CORES", None)
-        env["LARP_ASYNC_COMPUTE"] = "1" if self.async_compute else "0"
-        env["LARP_RECOMP"] = "1" if self.recomp else "0"
-        env["LARP_RADV_TRANSFER_QUEUE"] = "1" if self.radv_transfer_queue else "0"
-        if self.frame_rate and self.frame_rate != "uncapped":
+        if self.frame_rate:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
             env.pop("LARP_FRAME_RATE", None)
@@ -171,6 +181,9 @@ class LauncherConfig:
             env["LARP_STREAM_BUDGET"] = self.stream_budget
         else:
             env.pop("LARP_STREAM_BUDGET", None)
+        # Proven Linux/RADV defaults (CPU affinity, async compute, and recomp
+        # are already enabled automatically inside larp.exe).
+        env.setdefault("LARP_RADV_TRANSFER_QUEUE", "1")
         env.setdefault("WINEDEBUG", "-all")
         env.setdefault("VKD3D_DEBUG", "none")
         env.setdefault("VKD3D_SHADER_DEBUG", "none")
@@ -195,28 +208,26 @@ def run_selftest() -> int:
             larp_home=td,
             game_exe="/tmp/game.exe",
             resolution="3440x1440",
-            frame_rate="30",
+            frame_rate="60",
             stream_budget="6144",
             texture_detail="1 level down",
         )
         cfg.save(p)
         loaded = LauncherConfig.load(p)
         assert loaded.resolution == "3440x1440"
-        assert loaded.frame_rate == "30"
+        assert loaded.frame_rate == "60"
         assert loaded.stream_budget == "6144"
         assert loaded.texture_detail == "1 level down"
-        assert loaded.async_compute is True
-        assert loaded.recomp is True
-        assert loaded.cores == "spread"
+        env = loaded.to_env_dict()
+        assert env["LARP_RADV_TRANSFER_QUEUE"] == "1"
     print("larp_launcher selftest: OK")
     return 0
 
 
 def run_gui() -> int:
-    from PySide6.QtCore import QProcess, QRectF, QSize, Qt
-    from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QRadialGradient
+    from PySide6.QtCore import QProcess, Qt, QTimer
+    from PySide6.QtGui import QColor, QCursor, QIcon, QLinearGradient, QPainter, QPixmap, QRadialGradient
     from PySide6.QtWidgets import (
-        QAbstractButton,
         QApplication,
         QButtonGroup,
         QComboBox,
@@ -236,52 +247,152 @@ def run_gui() -> int:
     )
 
     class Backdrop(QWidget):
-        """Dark midnight backdrop with subtle Miami-neon pink/amber radial glow."""
+        """Two-layer cursor-following parallax key-art backdrop (from Vice-xmem).
 
-        def paintEvent(self, _event: object) -> None:
-            p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing)
-            w, h = self.width(), self.height()
-            bg = QLinearGradient(0, 0, w, h)
-            bg.setColorAt(0.0, QColor("#0d0b14"))
-            bg.setColorAt(0.55, QColor("#100e18"))
-            bg.setColorAt(1.0, QColor("#09090e"))
-            p.fillRect(self.rect(), bg)
+        Loads the title's key art from the user's game folder into a soft
+        blurred deep layer and a sharp front layer, both tracking the mouse
+        with smooth damping + slow ambient drift. Falls back to a midnight
+        Miami-neon glow when no game art is found yet.
+        """
 
-            g1 = QRadialGradient(w * 0.14, h * 0.12, max(w, h) * 0.55)
-            g1.setColorAt(0.0, QColor(255, 92, 138, 42))
-            g1.setColorAt(1.0, QColor(255, 92, 138, 0))
-            p.fillRect(self.rect(), g1)
+        DEPTH_FRONT = 22.0
+        DEPTH_BACK = 9.0
 
-            g2 = QRadialGradient(w * 0.88, h * 0.85, max(w, h) * 0.5)
-            g2.setColorAt(0.0, QColor(255, 161, 77, 32))
-            g2.setColorAt(1.0, QColor(255, 161, 77, 0))
-            p.fillRect(self.rect(), g2)
-
-    class Toggle(QAbstractButton):
-        """Pill toggle switch matching Vice-xmem."""
-
-        def __init__(self, checked: bool = False) -> None:
+        def __init__(self, game_exe: str) -> None:
             super().__init__()
-            self.setCheckable(True)
-            self.setChecked(checked)
-            self.setCursor(Qt.PointingHandCursor)
+            self.art = QPixmap()
+            self._soft: QPixmap | None = None
+            self.dim = 0.0
+            self.front = QPixmap()
+            self.back = QPixmap()
+            self.size_cached = (0, 0)
+            self.offset = [0.0, 0.0]
+            self.started = time.time()
+            self.set_game_art(game_exe)
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.step)
+            self.timer.start(16)
 
-        def sizeHint(self) -> QSize:
-            return QSize(42, 22)
+        def set_game_art(self, game_exe: str) -> None:
+            self.art = QPixmap()
+            self._soft = None
+            for path in key_art_paths(game_exe):
+                if path.is_file():
+                    art = QPixmap(str(path))
+                    if not art.isNull():
+                        self.art = art
+                        break
+            self.front = QPixmap()
+            self.back = QPixmap()
+            self.size_cached = (0, 0)
+            self.update()
+
+        def set_dim(self, dim: float) -> None:
+            if abs(self.dim - dim) > 0.001:
+                self.dim = dim
+                self.update()
+
+        def _soft_layer(self) -> QPixmap:
+            if self._soft is not None:
+                return self._soft
+            pix = self.art.scaled(640, 360, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            try:
+                import io
+                from PIL import Image, ImageFilter
+                from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+
+                data = QByteArray()
+                buf = QBuffer(data)
+                buf.open(QIODevice.WriteOnly)
+                pix.save(buf, "PNG")
+                im = Image.open(io.BytesIO(bytes(data))).convert("RGB").filter(ImageFilter.GaussianBlur(14))
+                out = io.BytesIO()
+                im.save(out, "PNG")
+                blurred = QPixmap()
+                blurred.loadFromData(out.getvalue())
+                self._soft = blurred
+            except Exception:
+                self._soft = pix.scaled(40, 22, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            return self._soft
+
+        def _layers(self) -> None:
+            w, h = self.width(), self.height()
+            if self.art.isNull() or self.size_cached == (w, h):
+                return
+            self.size_cached = (w, h)
+            margin = 1.0 + 2.6 * self.DEPTH_FRONT / max(1, min(w, h))
+            cw, ch = int(w * margin), int(h * margin)
+            self.front = self.art.scaled(cw, ch, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            self.back = self._soft_layer().scaled(
+                int(cw * 1.04), int(ch * 1.04), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+            )
+
+        def step(self) -> None:
+            if not self.isVisible():
+                return
+            pos = self.mapFromGlobal(QCursor.pos())
+            w, h = max(1, self.width()), max(1, self.height())
+            target = [
+                max(-1.0, min(1.0, (pos.x() - w / 2) / (w / 2))),
+                max(-1.0, min(1.0, (pos.y() - h / 2) / (h / 2))),
+            ]
+            t = time.time() - self.started
+            target[0] += 0.18 * math.sin(t * 0.11)
+            target[1] += 0.12 * math.cos(t * 0.08)
+            moved = False
+            for i in range(2):
+                new = self.offset[i] + (target[i] - self.offset[i]) * 0.06
+                moved |= abs(new - self.offset[i]) > 0.002
+                self.offset[i] = new
+            if moved:
+                self.update()
+
+        def _draw_layer(self, p: QPainter, pix: QPixmap, depth: float) -> None:
+            w, h = self.width(), self.height()
+            x = (w - pix.width()) / 2 - self.offset[0] * depth
+            y = (h - pix.height()) / 2 - self.offset[1] * depth
+            p.drawPixmap(int(x), int(y), pix)
 
         def paintEvent(self, _event: object) -> None:
+            self._layers()
             p = QPainter(self)
-            p.setRenderHint(QPainter.Antialiasing)
-            on = self.isChecked()
-            track = QColor(ACCENT) if on else QColor("#3a3f47")
-            if not self.isEnabled():
-                track = QColor("#2a2e34")
-            p.setPen(Qt.NoPen)
-            p.setBrush(track)
-            p.drawRoundedRect(QRectF(0, 2, 42, 18), 9, 9)
-            p.setBrush(QColor("#ffffff" if self.isEnabled() else "#6b7079"))
-            p.drawEllipse(QRectF(24 if on else 2, 4, 14, 14))
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            w, h = self.width(), self.height()
+            p.fillRect(self.rect(), QColor("#0b0b10"))
+            if self.art.isNull():
+                g1 = QRadialGradient(
+                    w * (0.18 - self.offset[0] * 0.05), h * (0.16 - self.offset[1] * 0.05), max(w, h) * 0.55
+                )
+                g1.setColorAt(0.0, QColor(255, 92, 138, 48))
+                g1.setColorAt(1.0, QColor(255, 92, 138, 0))
+                p.fillRect(self.rect(), g1)
+                g2 = QRadialGradient(
+                    w * (0.85 - self.offset[0] * 0.04), h * (0.82 - self.offset[1] * 0.04), max(w, h) * 0.50
+                )
+                g2.setColorAt(0.0, QColor(255, 161, 77, 36))
+                g2.setColorAt(1.0, QColor(255, 161, 77, 0))
+                p.fillRect(self.rect(), g2)
+            else:
+                if not self.back.isNull():
+                    self._draw_layer(p, self.back, self.DEPTH_BACK)
+                if not self.front.isNull() and self.dim < 0.3:
+                    p.setOpacity(1.0 - self.dim / 0.3)
+                    self._draw_layer(p, self.front, self.DEPTH_FRONT)
+                    p.setOpacity(1.0)
+                top = QLinearGradient(0, 0, 0, 130)
+                top.setColorAt(0, QColor(6, 6, 10, 220))
+                top.setColorAt(1, QColor(6, 6, 10, 0))
+                p.fillRect(0, 0, w, 130, top)
+                bottom = QLinearGradient(0, h * 0.42, 0, h)
+                bottom.setColorAt(0, QColor(6, 6, 10, 0))
+                bottom.setColorAt(1, QColor(6, 6, 10, 240))
+                p.fillRect(0, int(h * 0.42), w, h - int(h * 0.42), bottom)
+                left = QLinearGradient(0, 0, w * 0.6, 0)
+                left.setColorAt(0, QColor(6, 6, 10, 180))
+                left.setColorAt(1, QColor(6, 6, 10, 0))
+                p.fillRect(0, 0, int(w * 0.6), h, left)
+            if self.dim:
+                p.fillRect(self.rect(), QColor(8, 8, 12, int(255 * self.dim)))
 
     def label(text: str, name: str, wrap: bool = False) -> QLabel:
         l = QLabel(text)
@@ -348,7 +459,7 @@ def run_gui() -> int:
             super().__init__()
             self.version = os.environ.get("LARP_VERSION", "dev")
             self.setWindowTitle(f"larp-xmem ({self.version})")
-            self.resize(980, 680)
+            self.resize(1020, 680)
             icon_path = HERE / "larp-xmem.svg"
             if icon_path.is_file():
                 self.setWindowIcon(QIcon(str(icon_path)))
@@ -356,9 +467,9 @@ def run_gui() -> int:
             self.cfg = LauncherConfig.load(CONFIG_PATH)
             self.proc: QProcess | None = None
 
-            bg = Backdrop()
-            self.setCentralWidget(bg)
-            root = QVBoxLayout(bg)
+            self.bg = Backdrop(self.cfg.game_exe)
+            self.setCentralWidget(self.bg)
+            root = QVBoxLayout(self.bg)
             root.setContentsMargins(0, 0, 0, 0)
             root.setSpacing(0)
 
@@ -376,14 +487,14 @@ def run_gui() -> int:
             self.nav_group = QButtonGroup(self)
             self.nav_group.setExclusive(True)
             self.stack = QStackedWidget()
-            for idx, name in enumerate(["PLAY", "GRAPHICS", "PERFORMANCE", "PATHS & LOGS"]):
+            for idx, name in enumerate(["PLAY", "GRAPHICS", "PATHS & LOGS"]):
                 btn = QPushButton(name)
                 btn.setObjectName("nav")
                 btn.setCheckable(True)
                 btn.setCursor(Qt.PointingHandCursor)
                 if idx == 0:
                     btn.setChecked(True)
-                btn.clicked.connect(lambda _c, i=idx: self.stack.setCurrentIndex(i))
+                btn.clicked.connect(lambda _c, i=idx: self._switch_page(i))
                 self.nav_group.addButton(btn, idx)
                 top.addWidget(btn)
             top.addStretch(1)
@@ -398,11 +509,17 @@ def run_gui() -> int:
             hero = QWidget()
             hero.setObjectName("page")
             hv = QVBoxLayout(hero)
-            hv.setContentsMargins(56, 48, 56, 40)
+            hv.setContentsMargins(56, 48, 56, 44)
             hv.setSpacing(14)
-            hv.addStretch(1)
+            hv.addStretch(2)
             hv.addWidget(label("Ready to play", "herotitle"))
-            hv.addWidget(label("Zero-glitch visuals with RDNA 4 & single-CCD SMT performance tuning.", "herosub", True))
+            hv.addWidget(
+                label(
+                    "Auto-tuned for AMD RDNA & multi-core CPUs — zero-glitch visuals, async compute, and native recomp active.",
+                    "herosub",
+                    True,
+                )
+            )
 
             self.chips_row = QHBoxLayout()
             self.chips_row.setSpacing(8)
@@ -430,7 +547,6 @@ def run_gui() -> int:
 
             self.status_lbl = label(f"Config: {CONFIG_PATH}", "status")
             hv.addWidget(self.status_lbl)
-            hv.addStretch(2)
             self.stack.addWidget(hero)
 
             # Page 1: Graphics & VRAM
@@ -463,11 +579,12 @@ def run_gui() -> int:
 
             g_pace = group(gv, "Frame Pacing & VRAM Control")
             self.cap_cb = QComboBox()
-            self.cap_cb.setEditable(True)
-            self.cap_cb.addItems(FRAME_CAPS)
-            self.cap_cb.setCurrentText(self.cfg.frame_rate)
-            self.cap_cb.currentTextChanged.connect(self._sync_chips)
-            g_pace.add("Frame Rate Cap", "Lock just below average real FPS (e.g. 24 or 30) for a flat frame-time graph.", self.cap_cb)
+            for lbl, val in FRAME_CAPS:
+                self.cap_cb.addItem(lbl, val)
+            cap_idx = next((i for i, (_, v) in enumerate(FRAME_CAPS) if v == self.cfg.frame_rate), 0)
+            self.cap_cb.setCurrentIndex(cap_idx)
+            self.cap_cb.currentIndexChanged.connect(self._sync_chips)
+            g_pace.add("Frame Rate Cap", "Lock just below average real FPS for a flat, stutter-free frame-time graph.", self.cap_cb)
 
             self.tex_cb = QComboBox()
             self.tex_cb.addItems(TEX_DETAILS)
@@ -482,30 +599,7 @@ def run_gui() -> int:
             gv.addStretch(1)
             self.stack.addWidget(gfx_area)
 
-            # Page 2: Performance
-            perf_area, pv = make_page("Performance", "CPU scheduling, async compute, and native recompilation switches.")
-            p_cpu = group(pv, "CPU & Scheduling")
-            self.cores_cb = QComboBox()
-            self.cores_cb.addItems(CORE_MODES)
-            self.cores_cb.setCurrentText(self.cfg.cores)
-            self.cores_cb.currentTextChanged.connect(self._sync_chips)
-            p_cpu.add("CPU Affinity (LARP_CORES)", "Use 'spread' on single-CCD SMT CPUs to keep hot threads off SMT siblings.", self.cores_cb)
-
-            self.recomp_chk = Toggle(self.cfg.recomp)
-            self.recomp_chk.toggled.connect(self._sync_chips)
-            p_cpu.add("Surgical Native Recompilation", "Replaces 52 hot CPU title functions with native AVX2/Rust (LARP_RECOMP=1).", self.recomp_chk)
-
-            p_gpu = group(pv, "GPU & RADV")
-            self.async_chk = Toggle(self.cfg.async_compute)
-            self.async_chk.toggled.connect(self._sync_chips)
-            p_gpu.add("Async Compute Queue", "Routes eligible compute lists to the host D3D12 compute queue (LARP_ASYNC_COMPUTE=1).", self.async_chk)
-
-            self.xfer_chk = Toggle(self.cfg.radv_transfer_queue)
-            p_gpu.add("RADV Transfer Queue", "Enables dedicated SDMA copy queue on AMD RADV (LARP_RADV_TRANSFER_QUEUE=1).", self.xfer_chk)
-            pv.addStretch(1)
-            self.stack.addWidget(perf_area)
-
-            # Page 3: Paths & Logs
+            # Page 2: Paths & Logs
             log_area, lv = make_page("Paths & Logs", "Executable locations (saved to ~/.config/larp/linux.env) and live output.")
             p_paths = group(lv, "Locations")
 
@@ -514,12 +608,13 @@ def run_gui() -> int:
             gh.setContentsMargins(0, 0, 0, 0)
             self.game_edit = QLineEdit(self.cfg.game_exe)
             self.game_edit.setMinimumWidth(300)
+            self.game_edit.textChanged.connect(lambda t: self.bg.set_game_art(t.strip()))
             browse_btn = QPushButton("Browse…")
             browse_btn.setObjectName("ghost")
             browse_btn.clicked.connect(self._browse_game)
             gh.addWidget(self.game_edit)
             gh.addWidget(browse_btn)
-            p_paths.add("Game Executable", "Path to your Xbox Series title executable.", game_wrap)
+            p_paths.add("Game Executable", "Path to your Xbox Series title executable (also loads backdrop art).", game_wrap)
 
             self.home_edit = QLineEdit(self.cfg.larp_home)
             self.home_edit.setMinimumWidth(360)
@@ -548,6 +643,10 @@ def run_gui() -> int:
 
             self._sync_chips()
 
+        def _switch_page(self, idx: int) -> None:
+            self.stack.setCurrentIndex(idx)
+            self.bg.set_dim(0.0 if idx == 0 else 0.65)
+
         def _sync_chips(self) -> None:
             while self.chips_row.count():
                 item = self.chips_row.takeAt(0)
@@ -557,14 +656,10 @@ def run_gui() -> int:
                 self.res_cb.currentText().strip(),
                 f"{self.up_cb.currentText().upper()} {self.scale_cb.currentText()}",
                 f"FG {self.fg_cb.currentText()}",
-                f"Cores: {self.cores_cb.currentText()}",
             ]
-            if self.cap_cb.currentText().strip() not in ("", "uncapped"):
-                chips.append(f"Cap {self.cap_cb.currentText().strip()} fps")
-            if self.async_chk.isChecked():
-                chips.append("Async Compute")
-            if self.recomp_chk.isChecked():
-                chips.append("Recomp")
+            cap_val = self.cap_cb.currentData()
+            if cap_val:
+                chips.append(f"Cap {cap_val} fps")
             for text in chips:
                 self.chips_row.addWidget(label(text, "chip"))
             self.chips_row.addStretch(1)
@@ -583,13 +678,9 @@ def run_gui() -> int:
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             self.cfg.frame_generator = "dlss" if self.cfg.upscaler == "dlss" else "fsr"
-            self.cfg.frame_rate = self.cap_cb.currentText().strip()
+            self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
-            self.cfg.cores = self.cores_cb.currentText().strip()
-            self.cfg.async_compute = self.async_chk.isChecked()
-            self.cfg.recomp = self.recomp_chk.isChecked()
-            self.cfg.radv_transfer_queue = self.xfer_chk.isChecked()
             return self.cfg
 
         def _save_only(self) -> None:

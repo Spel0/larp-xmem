@@ -256,11 +256,13 @@ impl Config {
     /// `LARP_RECOMP_RENDER`, `LARP_RECOMP_LOOKUP`, `LARP_RECOMP_ALLOC`,
     /// `LARP_RECOMP_LOD`, `LARP_RECOMP_SPATIAL`, `LARP_RECOMP_CORE`,
     /// `LARP_RECOMP_JOBS`, `LARP_RECOMP_STREAM`, `LARP_RECOMP_SKIP_SAME`) from
-    /// the process environment. Off by default.
+    /// the process environment. Defaults to `1` (52 pure-CPU subsystems) when
+    /// `LARP_RECOMP` is unset; set `LARP_RECOMP=0` to disable.
     pub fn from_env() -> Self {
         let get = |k: &str| std::env::var(k).ok();
+        let master = get("LARP_RECOMP");
         Self::parse(
-            get("LARP_RECOMP").as_deref(),
+            Some(master.as_deref().unwrap_or("1")),
             get("LARP_RECOMP_TABLES").as_deref(),
             get("LARP_RECOMP_RING").as_deref(),
             get("LARP_RECOMP_READBACK").as_deref(),

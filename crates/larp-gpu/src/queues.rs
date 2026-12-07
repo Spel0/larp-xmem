@@ -83,13 +83,18 @@ pub(crate) const COMPUTE: usize = 1;
 /// compute queue takes as they are.
 pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
 
-/// `LARP_ASYNC_COMPUTE=1`: run the title's compute queues on a true
+/// `LARP_ASYNC_COMPUTE`: run the title's compute queues on a true
 /// `D3D12_COMMAND_LIST_TYPE_COMPUTE` host queue (with its own compute command
 /// allocator/list pool and compute-legal barrier sanitization) instead of a
-/// second `DIRECT` queue. Off by default; ignored when `LARP_ONE_QUEUE=1`
-/// routes compute submissions onto [`GRAPHICS`].
+/// second `DIRECT` queue. Enabled by default when unset (works on RDNA 2/3/4
+/// and NVIDIA, with safe fallback to `GRAPHICS` if any helper list is `DIRECT`);
+/// set `LARP_ASYNC_COMPUTE=0` to disable. Ignored when `LARP_ONE_QUEUE=1`.
 fn parse_async_compute(value: Option<&str>) -> bool {
-    value.is_some_and(|value| value.trim() == "1")
+    match value.map(str::trim) {
+        Some("0") | Some("off") | Some("false") => false,
+        Some("1") | None | Some("") => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn async_compute() -> bool {
@@ -504,9 +509,10 @@ mod tests {
     fn async_compute_flag_trims_environment_whitespace() {
         assert!(parse_async_compute(Some("1")));
         assert!(parse_async_compute(Some(" 1 \r\n")));
-        assert!(!parse_async_compute(None));
+        assert!(parse_async_compute(None));
         assert!(!parse_async_compute(Some("0")));
         assert!(!parse_async_compute(Some("0 ")));
+        assert!(!parse_async_compute(Some("off")));
         assert!(!parse_async_compute(Some("true")));
     }
 }
