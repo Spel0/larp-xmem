@@ -149,11 +149,14 @@ impl Config {
             for part in spec.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
                 match part.to_ascii_lowercase().as_str() {
                     "1" | "on" | "all" | "true" => {
-                        cfg.tables = true;
-                        cfg.ring = true;
+                        // Pure-CPU subsystems only: `tables`, `ring`, `render`, and `readback`
+                        // interact with `larp`'s own `subrender` array moves, `descriptor_tables`,
+                        // and `constant_uploads` hooks and stay off unless explicitly opted in.
+                        cfg.tables = false;
+                        cfg.ring = false;
                         cfg.readback = 0;
                         cfg.sync = true;
-                        cfg.render = true;
+                        cfg.render = false;
                         cfg.lookup = true;
                         cfg.alloc = true;
                         cfg.lod = true;
@@ -877,11 +880,11 @@ mod tests {
         assert_eq!(
             Config::parse(Some("1"), None, None, None, None, None, None, None, None, None, None, None, None, None),
             Config {
-                tables: true,
-                ring: true,
+                tables: false,
+                ring: false,
                 readback: 0,
                 sync: true,
-                render: true,
+                render: false,
                 lookup: true,
                 alloc: true,
                 lod: true,
@@ -932,7 +935,7 @@ mod tests {
             Config::parse(Some("1"), Some("0"), None, Some("2"), None, Some("0"), None, None, Some("0"), Some("0"), Some("0"), None, Some("0"), None),
             Config {
                 tables: false,
-                ring: true,
+                ring: false,
                 readback: 2,
                 sync: true,
                 render: false,
