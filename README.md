@@ -1,6 +1,6 @@
 # larp-xmem (`rdna4-linux`)
 
-Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining the latest `origin/main` engine optimizations with `release/linux-v1.2.3` Linux/RADV support and targeted CPU/GPU ports from `vice-xmem` — with **zero visual regressions**.
+Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining the latest `origin/main` engine optimizations with `release/linux-v1.2.3` Linux/RADV support and targeted CPU/GPU ports from `vice-xmem`
 
 ---
 
