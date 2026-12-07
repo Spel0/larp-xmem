@@ -30,20 +30,22 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440
 
 | Metric | Stock `larp v1.2.3-linux` | `larp-xmem` | Delta |
 |---|---|---|---|
-| **Real rendered FPS** | `14.7 – 19.4 fps` | **`22.7 – 27.4 fps`** (peaks `30.5+`, even at 10.5k draws `22.8 fps`) | **+40% to +55% real FPS** |
-| **Displayed FPS (2× FSR FG)** | `~30 – 38 fps` | **`~46 – 55+ fps`** | Smooth ultrawide |
-| **GPU utilization** | `~75%` | **`85 – 98%`** (95% at 10.5k draws) | Nearly zero CPU starvation |
-| **`preparing` CPU time** | `20.6 – 30.7 ms/frame` | **`5.6 – 7.5 ms/frame`** | **3.5× faster** |
-| **p99 frame time** | `71.3 – 107.2 ms` | **`44.8 – 58.3 ms`** | **~2× smoother** |
-| **Frame-to-frame p95 delta** | `23.7 – 53.0 ms` | **`6.1 – 8.7 ms`** | **4–5× less stutter** |
-| **Process RAM** | `10.2 GB` | **`7.16 GB`** | **-3.0 GB RAM** |
-| **VRAM** | `12.4 GB` | **`9.35 – 10.05 GB`** | **-2.4 to -3.0 GB VRAM** |
+| **Real rendered FPS** | `14.7 – 19.4 fps` | **`25.6 – 29.1 fps`** (light: `33–37.5`, 9k draws: `26.1`) | **+50% to +75% real FPS** |
+| **Displayed FPS (2× FSR FG)** | `~30 – 38 fps` | **`~52 – 75 fps`** | Smooth ultrawide |
+| **GPU utilization** | `~75%` | **`89 – 98%`** | Nearly zero CPU starvation |
+| **`preparing` CPU time** | `20.6 – 30.7 ms/frame` | **`2.8 – 4.5 ms/frame`** | **6×–8× faster** |
+| **p99 frame time** | `71.3 – 107.2 ms` | **`41.0 – 48.6 ms`** | **~2× smoother** |
+| **Frame-to-frame p95 delta** | `23.7 – 53.0 ms` | **`4.5 – 7.9 ms`** | **5×–6× less stutter** |
+| **Process RAM** | `10.2 GB` | **`6.56 GB`** | **-3.64 GB RAM** |
+| **VRAM** | `12.4 GB` | **`8.3 – 9.15 GB`** | **-3.3 to -4.1 GB VRAM** |
 
 ---
 
 ## Why It's Better
 
 - **Living Linux + `main` merge base:** Combines `release/linux-v1.2.3` with `origin/main` (`mimalloc`, macro-tile coalesced detiling, present fast-path, warm pipeline manifest + cached root signatures, 34% faster shader translation) plus upstream allocation-reuse & RAM-compaction commits.
+- **ReBAR `GPU_UPLOAD` direct-write graphics heap (ON by default):** Writes announced graphics-heap updates directly into persistently mapped ReBAR VRAM (`LARP_REBAR_FED_HEAP=0` to disable; auto-falls back on non-ReBAR GPUs), slashing `small_send` 5×–10× and saving >1 GB VRAM + RAM.
+- **Coalesced `ExecuteCommandLists` submissions:** Prepends `mips_send`, `texture_drain`, and readback pre-lists into the submission's single `GRAPHICS` `ExecuteCommandLists` batch, cutting `tex_send` ~45–50%.
 - **Surgical native Rust recompilation (ON by default):** Replaces 52 hot pure-CPU title functions (`sync`, `lookup`, `alloc`, `lod`, `spatial`, `core_rt`, `jobs`, `stream_gc`) with native AVX2/Rust (`LARP_RECOMP=0` to disable).
 - **AVX2 + BMI2 BCPack/BC7 decoder (`larp-formats`):** Replaces scalar BCPack with a 16-lane AVX2 rANS + BMI2 fast BC7 decoder (2.5×–3.8× texture decompression throughput, bit-exact with scalar fallback).
 - **DirectStorage contiguous read merging:** Coalesces adjacent disk reads (≤4 MiB / ≤64 KiB gap), cutting Wine disk read syscalls ~2× during city streaming.

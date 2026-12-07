@@ -2106,11 +2106,15 @@ impl Shadow {
     fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let host = host()?;
-        // `LARP_REBAR_FED_HEAP=1`: back the fed graphics heap in ReBAR
+        // `LARP_REBAR_FED_HEAP`: back the fed graphics heap in ReBAR
         // `D3D12_HEAP_TYPE_GPU_UPLOAD` VRAM and write directly on the CPU,
         // eliminating staging allocations and copy-queue submits for heapfeed.
-        // Off by default until verified glitch-free.
-        let rebar = std::env::var_os("LARP_REBAR_FED_HEAP").is_some_and(|v| v == "1");
+        // Enabled by default when the adapter supports `GPUUploadHeapSupported`
+        // (falls back to `DEFAULT` automatically); set `LARP_REBAR_FED_HEAP=0` to disable.
+        let rebar = !matches!(
+            std::env::var("LARP_REBAR_FED_HEAP").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false")
+        );
         let (buffer, heap, fed_mapped) = if rebar
             && let Some((b, h, ptr)) = host.uav_buffer_in_gpu_upload_heap(crate::hostmem::Pool::FedHeap, size, LEAD)
         {
