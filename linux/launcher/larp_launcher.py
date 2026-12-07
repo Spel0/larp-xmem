@@ -56,6 +56,8 @@ QDialog QLabel, QMessageBox QLabel { background: transparent; color: #eef0f3; }
 QDialog QPushButton, QMessageBox QPushButton { background: #302835; color: #f5eef4; border: 1px solid #665465;
     border-radius: 4px; padding: 7px 18px; min-width: 60px; }
 QDialog QPushButton:hover, QMessageBox QPushButton:hover { background: #493246; border-color: #ff68b2; }
+QProgressBar { background: #302835; border: 1px solid #665465; border-radius: 4px; max-height: 10px; min-height: 10px; }
+QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ff5c8a, stop:1 #ffa14d); border-radius: 3px; }
 QLabel#wordmark { font-size: 20pt; font-weight: 800; font-style: italic; letter-spacing: 2px; color: #ff68b2; }
 QLabel#wordmarksub { font-size: 8pt; font-weight: 600; letter-spacing: 3px; color: rgba(212,218,241,0.58); }
 QPushButton#nav { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 8px 2px;
@@ -297,6 +299,7 @@ def run_gui() -> int:
         QMainWindow,
         QMessageBox,
         QPlainTextEdit,
+        QProgressBar,
         QPushButton,
         QScrollArea,
         QStackedWidget,
@@ -524,6 +527,7 @@ def run_gui() -> int:
 
             self.cfg = LauncherConfig.load(CONFIG_PATH)
             self.proc: QProcess | None = None
+            self._launch_after_setup = False
 
             self.bg = Backdrop(self.cfg.game_exe)
             self.setCentralWidget(self.bg)
@@ -605,6 +609,12 @@ def run_gui() -> int:
 
             self.status_lbl = label(f"Config: {CONFIG_PATH}", "status")
             hv.addWidget(self.status_lbl)
+            self.progress = QProgressBar()
+            self.progress.setRange(0, 0)
+            self.progress.setTextVisible(False)
+            self.progress.setMaximumWidth(420)
+            self.progress.setVisible(False)
+            hv.addWidget(self.progress)
             self.stack.addWidget(hero)
 
             # Page 1: Graphics & VRAM
@@ -821,21 +831,35 @@ def run_gui() -> int:
             self.proc.start(str(script), args)
 
         def _launch(self) -> None:
+            ready, missing = check_setup(self.home_edit.text().strip() or self.cfg.larp_home)
+            if not ready:
+                self._launch_after_setup = True
+                self.progress.setVisible(True)
+                self.status_lbl.setText(f"Setting up ({', '.join(missing)})…")
+                self._start_script(LAUNCH_ROOT / "linux/setup.sh", [])
+                return
+            self._launch_game()
+
+        def _launch_game(self) -> None:
             args: list[str] = []
             budget = self.budget_cb.currentText().strip()
             if budget and budget != "auto" and budget.isdigit():
                 args.extend(["--", "--stream-budget", budget])
+            self.progress.setVisible(False)
             self._start_script(LAUNCH_ROOT / "linux/run.sh", args)
 
         def _run_setup(self) -> None:
-            # Switch to Paths & Logs so any setup messages or action steps are visible live.
+            self._launch_after_setup = False
+            # Switch to System so any setup messages or action steps are visible live.
             btn = self.nav_group.button(2)
             if btn:
                 btn.setChecked(True)
             self._switch_page(2)
+            self.progress.setVisible(True)
             self._start_script(LAUNCH_ROOT / "linux/setup.sh", [])
 
         def _stop(self) -> None:
+            self._launch_after_setup = False
             if self.proc and self.proc.state() != QProcess.NotRunning:
                 self.proc.terminate()
                 self.status_lbl.setText("Stopping…")
@@ -849,6 +873,17 @@ def run_gui() -> int:
 
         def _on_finished(self, code: int) -> None:
             self.log_view.appendPlainText(f"Process exited with code {code}")
+            self.progress.setVisible(False)
+            if self._launch_after_setup:
+                self._launch_after_setup = False
+                if code == 0:
+                    self._sync_setup_state()
+                    self._launch_game()
+                    return
+                btn = self.nav_group.button(2)
+                if btn:
+                    btn.setChecked(True)
+                self._switch_page(2)
             if code != 0:
                 self.log_view.appendPlainText(
                     "Tip: check the error above. If winetricks failed on d3dcompiler_47, copy a native 64-bit "
