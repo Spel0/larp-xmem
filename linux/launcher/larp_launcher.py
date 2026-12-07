@@ -593,16 +593,11 @@ def run_gui() -> int:
             self.play_btn = QPushButton("PLAY")
             self.play_btn.setObjectName("play")
             self.play_btn.setCursor(Qt.PointingHandCursor)
-            self.play_btn.clicked.connect(self._launch)
-            self.stop_btn = QPushButton("Stop")
-            self.stop_btn.setObjectName("ghost")
-            self.stop_btn.setVisible(False)
-            self.stop_btn.clicked.connect(self._stop)
+            self.play_btn.clicked.connect(self._on_play_clicked)
             self.setup_btn = QPushButton("Run Setup")
             self.setup_btn.setObjectName("ghost")
             self.setup_btn.clicked.connect(self._run_setup)
             actions.addWidget(self.play_btn)
-            actions.addWidget(self.stop_btn)
             actions.addWidget(self.setup_btn)
             actions.addStretch(1)
             hv.addLayout(actions)
@@ -804,7 +799,16 @@ def run_gui() -> int:
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             return self.cfg
 
-        def _start_script(self, script: Path, args: list[str]) -> None:
+        def _is_running(self) -> bool:
+            return self.proc is not None and self.proc.state() != QProcess.NotRunning
+
+        def _on_play_clicked(self) -> None:
+            if self._is_running():
+                self._stop()
+            else:
+                self._launch()
+
+        def _start_script(self, script: Path, args: list[str], status_text: str) -> None:
             if not script.is_file():
                 QMessageBox.critical(self, "Missing script", f"Could not find {script}")
                 return
@@ -821,13 +825,12 @@ def run_gui() -> int:
             self.proc.setWorkingDirectory(str(LAUNCH_ROOT))
             self.proc.readyReadStandardOutput.connect(self._on_output)
             self.proc.finished.connect(self._on_finished)
-            self.play_btn.setEnabled(False)
+            self.play_btn.setText("STOP")
+            self.play_btn.setEnabled(True)
             self.setup_btn.setEnabled(False)
             self.repair_btn.setEnabled(False)
-            self.stop_btn.setVisible(True)
-            self.stop_btn.setEnabled(True)
-            self.status_lbl.setText(f"Running {script.name}…")
-            self.log_view.appendPlainText(f"Running: {script} {' '.join(args)}")
+            self.status_lbl.setText(status_text)
+            self.log_view.appendPlainText(f"Starting {script.name} {' '.join(args)}".strip())
             self.proc.start(str(script), args)
 
         def _launch(self) -> None:
@@ -835,8 +838,7 @@ def run_gui() -> int:
             if not ready:
                 self._launch_after_setup = True
                 self.progress.setVisible(True)
-                self.status_lbl.setText(f"Setting up ({', '.join(missing)})…")
-                self._start_script(LAUNCH_ROOT / "linux/setup.sh", [])
+                self._start_script(LAUNCH_ROOT / "linux/setup.sh", [], f"Setting up ({', '.join(missing)})…")
                 return
             self._launch_game()
 
@@ -846,7 +848,7 @@ def run_gui() -> int:
             if budget and budget != "auto" and budget.isdigit():
                 args.extend(["--", "--stream-budget", budget])
             self.progress.setVisible(False)
-            self._start_script(LAUNCH_ROOT / "linux/run.sh", args)
+            self._start_script(LAUNCH_ROOT / "linux/run.sh", args, "Game running")
 
         def _run_setup(self) -> None:
             self._launch_after_setup = False
@@ -856,11 +858,11 @@ def run_gui() -> int:
                 btn.setChecked(True)
             self._switch_page(2)
             self.progress.setVisible(True)
-            self._start_script(LAUNCH_ROOT / "linux/setup.sh", [])
+            self._start_script(LAUNCH_ROOT / "linux/setup.sh", [], "Setting up…")
 
         def _stop(self) -> None:
             self._launch_after_setup = False
-            if self.proc and self.proc.state() != QProcess.NotRunning:
+            if self._is_running() and self.proc is not None:
                 self.proc.terminate()
                 self.status_lbl.setText("Stopping…")
                 self.log_view.appendPlainText("Sent terminate signal…")
@@ -886,13 +888,12 @@ def run_gui() -> int:
                 self._switch_page(2)
             if code != 0:
                 self.log_view.appendPlainText(
-                    "Tip: check the error above. If winetricks failed on d3dcompiler_47, copy a native 64-bit "
-                    "d3dcompiler_47.dll into <LARP_HOME>/pfx/pfx/drive_c/windows/system32/ and run Repair Setup."
+                    "Tip: check the error above. If setup failed, try Repair Setup on the System tab."
                 )
+            self.play_btn.setText("PLAY")
             self.play_btn.setEnabled(True)
             self.setup_btn.setEnabled(True)
             self.repair_btn.setEnabled(True)
-            self.stop_btn.setVisible(False)
             self._sync_setup_state()
             if code != 0:
                 self.status_lbl.setText(f"Exited with code {code} — see System for details")
