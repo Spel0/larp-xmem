@@ -74,10 +74,14 @@ QLabel#rowdesc { font-size: 9pt; color: rgba(255,255,255,0.55); }
 QFrame#rows { background: rgba(14,15,20,0.82); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; }
 QFrame#divider { background: rgba(255,255,255,0.07); max-height: 1px; min-height: 1px; border: none; }
 QComboBox, QLineEdit { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px;
-    padding: 6px 10px; min-height: 22px; min-width: 180px; }
+    padding: 6px 28px 6px 10px; min-height: 22px; min-width: 180px; }
 QComboBox:hover, QLineEdit:hover { border-color: rgba(255,255,255,0.32); }
 QComboBox:focus, QLineEdit:focus { border-color: """ + ACCENT + """; }
-QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: none;
+    border-left: 1px solid rgba(255,255,255,0.10); }
+QComboBox::down-arrow { width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent;
+    border-top: 6px solid rgba(238,240,243,0.78); margin-right: 1px; }
+QComboBox::down-arrow:on { border-top: none; border-bottom: 6px solid """ + ACCENT + """; }
 QComboBox QAbstractItemView { background: #17181e; border: 1px solid #2c2e37; selection-background-color: #3a2230;
     outline: none; padding: 4px; }
 QPushButton#ghost { background: rgba(10,10,14,0.55); border: 1px solid rgba(255,255,255,0.22); border-radius: 4px;
