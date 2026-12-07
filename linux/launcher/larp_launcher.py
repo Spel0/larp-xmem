@@ -106,6 +106,21 @@ def key_art_paths(game_exe: str) -> list[Path]:
     return [game_dir / "xbs_splash.png", game_dir / "xbs_logo_480.png"]
 
 
+def check_setup(larp_home: str) -> tuple[bool, list[str]]:
+    """Checks whether the Proton prefix, native d3dcompiler_47, and FSR DLLs are in place."""
+    home = Path(larp_home).expanduser()
+    missing: list[str] = []
+    sys32 = home / "pfx/pfx/drive_c/windows/system32"
+    if not (home / "pfx").is_dir():
+        missing.append("Proton prefix")
+    if not (sys32 / "d3dcompiler_47.dll").is_file():
+        missing.append("d3dcompiler_47.dll")
+    fsr_dir = home / "fsr"
+    if not (fsr_dir / "amd_fidelityfx_loader_dx12.dll").is_file():
+        missing.append("FSR DLLs")
+    return (len(missing) == 0, missing)
+
+
 @dataclass
 class LauncherConfig:
     larp_home: str = str(Path.home() / ".local/share/larp")
@@ -534,7 +549,7 @@ def run_gui() -> int:
             self.play_btn.clicked.connect(self._launch)
             self.stop_btn = QPushButton("Stop")
             self.stop_btn.setObjectName("ghost")
-            self.stop_btn.setEnabled(False)
+            self.stop_btn.setVisible(False)
             self.stop_btn.clicked.connect(self._stop)
             self.setup_btn = QPushButton("Run Setup")
             self.setup_btn.setObjectName("ghost")
@@ -618,6 +633,7 @@ def run_gui() -> int:
 
             self.home_edit = QLineEdit(self.cfg.larp_home)
             self.home_edit.setMinimumWidth(360)
+            self.home_edit.textChanged.connect(lambda _t: self._sync_setup_state())
             p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", self.home_edit)
 
             self.proton_edit = QLineEdit(self.cfg.proton_path)
@@ -628,7 +644,11 @@ def run_gui() -> int:
             save_btn = QPushButton("Save Settings")
             save_btn.setObjectName("ghost")
             save_btn.clicked.connect(self._save_only)
+            self.repair_btn = QPushButton("Repair Setup")
+            self.repair_btn.setObjectName("ghost")
+            self.repair_btn.clicked.connect(self._run_setup)
             save_row.addWidget(save_btn)
+            save_row.addWidget(self.repair_btn)
             save_row.addStretch(1)
             lv.addLayout(save_row)
 
@@ -642,6 +662,15 @@ def run_gui() -> int:
             self.stack.addWidget(log_area)
 
             self._sync_chips()
+            self._sync_setup_state()
+
+        def _sync_setup_state(self) -> None:
+            ready, missing = check_setup(self.home_edit.text().strip() or self.cfg.larp_home)
+            self.setup_btn.setVisible(not ready)
+            if not ready:
+                self.status_lbl.setText(f"First-time setup needed (missing: {', '.join(missing)})")
+            else:
+                self.status_lbl.setText(f"Ready  •  Config: {CONFIG_PATH}")
 
         def _switch_page(self, idx: int) -> None:
             self.stack.setCurrentIndex(idx)
@@ -707,6 +736,8 @@ def run_gui() -> int:
             self.proc.finished.connect(self._on_finished)
             self.play_btn.setEnabled(False)
             self.setup_btn.setEnabled(False)
+            self.repair_btn.setEnabled(False)
+            self.stop_btn.setVisible(True)
             self.stop_btn.setEnabled(True)
             self.status_lbl.setText(f"Running {script.name}…")
             self.log_view.appendPlainText(f"Running: {script} {' '.join(args)}")
@@ -720,6 +751,11 @@ def run_gui() -> int:
             self._start_script(LAUNCH_ROOT / "linux/run.sh", args)
 
         def _run_setup(self) -> None:
+            # Switch to Paths & Logs so any setup messages or action steps are visible live.
+            btn = self.nav_group.button(2)
+            if btn:
+                btn.setChecked(True)
+            self._switch_page(2)
             self._start_script(LAUNCH_ROOT / "linux/setup.sh", [])
 
         def _stop(self) -> None:
@@ -735,11 +771,19 @@ def run_gui() -> int:
                     self.log_view.appendPlainText(data.rstrip())
 
         def _on_finished(self, code: int) -> None:
-            self.status_lbl.setText(f"Exited with code {code}")
             self.log_view.appendPlainText(f"Process exited with code {code}")
+            if code != 0:
+                self.log_view.appendPlainText(
+                    "Tip: check the error above. If winetricks failed on d3dcompiler_47, copy a native 64-bit "
+                    "d3dcompiler_47.dll into <LARP_HOME>/pfx/pfx/drive_c/windows/system32/ and run Repair Setup."
+                )
             self.play_btn.setEnabled(True)
             self.setup_btn.setEnabled(True)
-            self.stop_btn.setEnabled(False)
+            self.repair_btn.setEnabled(True)
+            self.stop_btn.setVisible(False)
+            self._sync_setup_state()
+            if code != 0:
+                self.status_lbl.setText(f"Exited with code {code} — see Paths & Logs for details")
 
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
