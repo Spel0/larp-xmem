@@ -26,18 +26,18 @@ sudo pacman -S clang lld llvm cargo-xwin directx-shader-compiler cabextract
 
 ## Performance vs. Original `larp` (`v1.2.3-linux`)
 
-Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440 Ultrawide**, FSR 4 Quality, RT ON (`play.log` real rendered frames before 2× FG):
+Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440 Ultrawide**, RT ON (`play.log` real rendered frames before 2× FG; FSR 4 Quality / Balanced):
 
 | Metric | Stock `larp v1.2.3-linux` | `larp-xmem` | Delta |
 |---|---|---|---|
-| **Real rendered FPS** | `14.7 – 19.4 fps` | **`21.6 – 30.5 fps`** (steady `24.8–26.7`) | **+35% to +55% real FPS** |
-| **Displayed FPS (2× FSR FG)** | `~30 – 38 fps` | **`~45 – 61 fps`** | Smooth ultrawide |
-| **GPU utilization** | `~75%` | **`94 – 98%`** | Nearly zero CPU starvation |
-| **`preparing` CPU time** | `20.6 – 30.7 ms/frame` | **`5.2 – 7.8 ms/frame`** | **3.5× faster** |
-| **p99 frame time** | `71.3 – 107.2 ms` | **`44.1 – 55.6 ms`** | **~2× smoother** |
-| **Frame-to-frame p95 delta** | `23.7 – 53.0 ms` | **`3.4 – 8.4 ms`** | **5× less stutter** |
-| **Process RAM** | `10.2 GB` | **`7.5 – 7.9 GB`** | **-2.5 GB RAM** |
-| **VRAM** | `12.4 GB` | **`9.5 – 10.7 GB`** | **-1.7 to -2.9 GB VRAM** |
+| **Real rendered FPS** | `14.7 – 19.4 fps` | **`22.7 – 27.4 fps`** (peaks `30.5+`, even at 10.5k draws `22.8 fps`) | **+40% to +55% real FPS** |
+| **Displayed FPS (2× FSR FG)** | `~30 – 38 fps` | **`~46 – 55+ fps`** | Smooth ultrawide |
+| **GPU utilization** | `~75%` | **`85 – 98%`** (95% at 10.5k draws) | Nearly zero CPU starvation |
+| **`preparing` CPU time** | `20.6 – 30.7 ms/frame` | **`5.6 – 7.5 ms/frame`** | **3.5× faster** |
+| **p99 frame time** | `71.3 – 107.2 ms` | **`44.8 – 58.3 ms`** | **~2× smoother** |
+| **Frame-to-frame p95 delta** | `23.7 – 53.0 ms` | **`6.1 – 8.7 ms`** | **4–5× less stutter** |
+| **Process RAM** | `10.2 GB` | **`7.16 GB`** | **-3.0 GB RAM** |
+| **VRAM** | `12.4 GB` | **`9.35 – 10.05 GB`** | **-2.4 to -3.0 GB VRAM** |
 
 ---
 
