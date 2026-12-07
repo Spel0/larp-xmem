@@ -1000,6 +1000,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "midnight" => Some("midnight"),
             _ => None,
         }),
+        ("heap_scatter", "LARP_OPT_HEAP_SCATTER", |v| (v == "1").then_some("1")),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {
