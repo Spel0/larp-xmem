@@ -2228,6 +2228,20 @@ pub(crate) static PREPARING: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
+/// Per-stage microseconds inside `Host::submit` preparing since the last 5 s
+/// frame line: [ask_once, run_deferred, prelude, flush, snapshots, tex_send,
+/// small_send, card_before].
+static PREP_STAGES: [std::sync::atomic::AtomicU64; 8] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
 /// Host buffers made since the start, as (count, bytes): in the upload heap
 /// (staging, list scratch), shared with the processor (host copies of title
 /// memory) and the graphics card's own (indirect arguments, twins' copies).
@@ -10745,6 +10759,7 @@ impl Host {
         // wait for the card and the copy-back have their own places on the
         // frame line (one run showed them twice, "preparing" 250 ms for 135).
         let mut settled = std::time::Duration::ZERO;
+        let t_ask = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::AskOnce);
         crate::vmcalls::set(crate::vmcalls::Phase::AskOnce);
         // One write-watch asking for everything the submission refreshes
@@ -10825,7 +10840,10 @@ impl Host {
                 }
             });
         }
+        PREP_STAGES[0].fetch_add(t_ask.elapsed().as_micros() as u64, Ordering::Relaxed);
         crate::vmcalls::set(crate::vmcalls::Phase::Refresh);
+        let mut t_deferred_us: u64 = 0;
+        let mut t_prelude_us: u64 = 0;
         let mut noted = PreludeNotes::default();
         // Where groups of `lists` end ([`Host::send_groups`]), and per run
         // the group its list is in.
@@ -10859,7 +10877,10 @@ impl Host {
                     }
                 }
             }
+            let t_def = std::time::Instant::now();
             list.run_deferred(&mut batch);
+            t_deferred_us += t_def.elapsed().as_micros() as u64;
+            let t_pre = std::time::Instant::now();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
             let repeat = list.repeat();
@@ -10898,7 +10919,10 @@ impl Host {
             if late && list.ends_at_write() {
                 ends.push(lists.len());
             }
+            t_prelude_us += t_pre.elapsed().as_micros() as u64;
         }
+        PREP_STAGES[1].fetch_add(t_deferred_us, Ordering::Relaxed);
+        PREP_STAGES[2].fetch_add(t_prelude_us, Ordering::Relaxed);
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
         // host texture's layouts are as the lists leave them.
@@ -10907,11 +10931,14 @@ impl Host {
                 lists.push(Some(behind));
             }
         }
+        let t_flush = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::Flush);
         batch.flush();
         batch.refreshes.reuse();
         batch.index.reuse();
         BATCH_POOL.with(|b| *b.borrow_mut() = batch);
+        PREP_STAGES[3].fetch_add(t_flush.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let t_snap = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::Snapshots);
         crate::watch::ask_once_end();
         crate::vmcalls::set(crate::vmcalls::Phase::Snapshot);
@@ -10925,6 +10952,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::SnapshotUs, snapshots.elapsed().as_micros() as u64);
         }
+        PREP_STAGES[4].fetch_add(t_snap.elapsed().as_micros() as u64, Ordering::Relaxed);
         crate::vmcalls::set(crate::vmcalls::Phase::CardBefore);
         // Copies in the card's memory: what changed on their CPU side goes
         // up ahead of the lists, and a compare of what the shaders may
@@ -10943,6 +10971,7 @@ impl Host {
         }
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
+        let t_tex = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
         self.texture_send(this_submission);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
@@ -10980,6 +11009,8 @@ impl Host {
         crate::bufobj::check::sweep();
         // Taken buffers' and buffer objects' bytes
         // (`crate::shadow::owned_sends`): up ahead of everything.
+        PREP_STAGES[5].fetch_add(t_tex.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let t_small = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         if crate::perf_flags::opt_copy_batch() {
             self.small_and_heap_send(this_submission, queue);
@@ -11002,6 +11033,8 @@ impl Host {
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
         crate::sparse::send(self);
+        PREP_STAGES[6].fetch_add(t_small.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let t_card = std::time::Instant::now();
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(runs, &back, flown);
@@ -11009,6 +11042,7 @@ impl Host {
             lists.push(Some(check));
         }
         self.sends_signal(&mut submitted, late);
+        PREP_STAGES[7].fetch_add(t_card.elapsed().as_micros() as u64, Ordering::Relaxed);
         let mut queue = queue;
         if queue == crate::queues::COMPUTE && crate::queues::async_compute() {
             let all_compute = lists.iter().flatten().all(|cl| {
@@ -14730,6 +14764,15 @@ impl Meter {
                 making = crate::pipeline::making(),
                 busy = busy_text(busy),
             );
+            {
+                let denom = line_frames.max(1.0) * 1000.0;
+                let s: [f64; 8] = std::array::from_fn(|i| PREP_STAGES[i].swap(0, Ordering::Relaxed) as f64 / denom);
+                tracing::info!(
+                    "  preparing breakdown (ms/frame): ask_once {:.2}, run_deferred {:.2}, prelude {:.2}, flush {:.2}, \
+                     snapshots {:.2}, tex_send {:.2}, small_send {:.2}, card_before {:.2}",
+                    s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                );
+            }
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
                 tracing::info!("{}", card_memory_line(groups));
             }
