@@ -30,20 +30,21 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440
 
 | Metric | Stock `larp v1.2.3-linux` | `larp-xmem` | Delta |
 |---|---|---|---|
-| **Real rendered FPS** | `14.7 – 19.4 fps` | **`25.6 – 29.1 fps`** (light: `33–37.5`, 9k draws: `26.1`) | **+50% to +75% real FPS** |
-| **Displayed FPS (2× FSR FG)** | `~30 – 38 fps` | **`~52 – 75 fps`** | Smooth ultrawide |
-| **GPU utilization** | `~75%` | **`89 – 98%`** | Nearly zero CPU starvation |
-| **`preparing` CPU time** | `20.6 – 30.7 ms/frame` | **`2.8 – 4.5 ms/frame`** | **6×–8× faster** |
-| **p99 frame time** | `71.3 – 107.2 ms` | **`41.0 – 48.6 ms`** | **~2× smoother** |
-| **Frame-to-frame p95 delta** | `23.7 – 53.0 ms` | **`4.5 – 7.9 ms`** | **5×–6× less stutter** |
-| **Process RAM** | `10.2 GB` | **`6.56 GB`** | **-3.64 GB RAM** |
-| **VRAM** | `12.4 GB` | **`8.3 – 9.15 GB`** | **-3.3 to -4.1 GB VRAM** |
+| **Real rendered FPS** | `14.7 – 19.4 fps` | **`28.8 – 37.5 fps`** (heavy 7.7k draws: `28.8`) | **~1.7×–2× real FPS** |
+| **Displayed FPS (2× FSR FG)** | `~30 – 38 fps` | **`~58 – 75 fps`** | Smooth ultrawide |
+| **GPU utilization** | `~75%` | **`95 – 99%`** (`98–99%` @ 7k–7.7k draws) | Zero CPU starvation |
+| **`preparing` CPU time** | `20.6 – 30.7 ms/frame` | **`2.3 – 2.6 ms/frame`** | **~10×–12× faster** |
+| **1% Lows (`p99` frame time)** | `71.3 – 107.2 ms` | **`31.6 – 44.2 ms`** | **~2.5× smoother** |
+| **Frame-to-frame p95 delta** | `23.7 – 53.0 ms` | **`3.4 – 7.0 ms`** (median `1.0–1.4 ms`) | **7×–10× less stutter** |
+| **Process RAM** | `10.2 GB` | **`6.6 – 7.0 GB`** | **-3.2 to -3.6 GB RAM** |
+| **VRAM** | `12.4 GB` | **`8.9 – 10.0 GB`** | **-2.4 to -3.5 GB VRAM** |
 
 ---
 
 ## Why It's Better
 
 - **Living Linux + `main` merge base:** Combines `release/linux-v1.2.3` with `origin/main` (`mimalloc`, macro-tile coalesced detiling, present fast-path, warm pipeline manifest + cached root signatures, 34% faster shader translation) plus upstream allocation-reuse & RAM-compaction commits.
+- **Background mip texture pre-creation & non-blocking `mips` trim:** Pre-creates streamed D3D12 placed textures on background detile worker threads (instead of stalling the GPU submit thread on `CreatePlacedResource`), cutting `mips` submit time 10×–15× (`0.16–0.39 ms`) and locking GPU utilization at `97–99%`.
 - **ReBAR `GPU_UPLOAD` direct-write graphics heap (ON by default):** Writes announced graphics-heap updates directly into persistently mapped ReBAR VRAM (`LARP_REBAR_FED_HEAP=0` to disable; auto-falls back on non-ReBAR GPUs), slashing `small_send` 5×–10× and saving >1 GB VRAM + RAM.
 - **Coalesced `ExecuteCommandLists` submissions:** Prepends `mips_send`, `texture_drain`, and readback pre-lists into the submission's single `GRAPHICS` `ExecuteCommandLists` batch, cutting `tex_send` ~45–50%.
 - **Surgical native Rust recompilation (ON by default):** Replaces 52 hot pure-CPU title functions (`sync`, `lookup`, `alloc`, `lod`, `spatial`, `core_rt`, `jobs`, `stream_gc`) with native AVX2/Rust (`LARP_RECOMP=0` to disable).
