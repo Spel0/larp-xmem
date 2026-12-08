@@ -4336,6 +4336,113 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     drop(freed);
 }
 
+/// Ring allocator over the `cap` dwords of `CardWork::differs` (and
+/// `CardInflight::table[1..]`). Every allocated range is a contiguous
+/// `[at, at + len)` within `0..cap`, so compute shaders never wrap
+/// mid-dispatch. Ranges are freed per plan in `Host::card_done` so
+/// `card_results_low` only triggers when live in-flight plans actually
+/// occupy over half the buffer, rather than forcing a full-pipeline settle
+/// every ~10 s while pipelining keeps `work.out > 0`.
+struct DiffersRing {
+    cap: u32,
+    head: u32,
+    /// Live `(plan_id, start, end)` intervals in allocation order.
+    live: std::collections::VecDeque<(u64, u32, u32)>,
+    next_id: u64,
+}
+
+impl DiffersRing {
+    fn new(cap: u32) -> Self {
+        Self {
+            cap,
+            head: 0,
+            live: std::collections::VecDeque::new(),
+            next_id: 1,
+        }
+    }
+
+    fn begin_plan(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        id
+    }
+
+    fn alloc(&mut self, plan_id: u64, len: u32) -> Option<u32> {
+        if len == 0 {
+            return Some(0);
+        }
+        if len > self.cap {
+            return None;
+        }
+        let start = match self.live.front() {
+            None => {
+                self.head = 0;
+                0
+            }
+            Some(&(_, tail, _)) => {
+                if self.head > tail {
+                    if self.cap - self.head >= len {
+                        self.head
+                    } else if tail >= len {
+                        0
+                    } else {
+                        return None;
+                    }
+                } else if self.head < tail {
+                    if tail - self.head >= len {
+                        self.head
+                    } else {
+                        return None;
+                    }
+                } else {
+                    // `head == tail` with non-empty `live`: ring is full.
+                    return None;
+                }
+            }
+        };
+        let end = start + len;
+        self.live.push_back((plan_id, start, end));
+        self.head = end;
+        Some(start)
+    }
+
+    fn free_plan(&mut self, plan_id: u64) {
+        while self.live.front().is_some_and(|e| e.0 == plan_id) {
+            self.live.pop_front();
+        }
+        if self.live.iter().any(|e| e.0 == plan_id) {
+            self.live.retain(|e| e.0 != plan_id);
+        }
+        if self.live.is_empty() {
+            self.head = 0;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.live.clear();
+        self.head = 0;
+    }
+
+    fn used(&self) -> u32 {
+        match self.live.front() {
+            None => 0,
+            Some(&(_, tail, _)) => {
+                if self.head > tail {
+                    self.head - tail
+                } else if self.head < tail {
+                    self.cap - (tail - self.head)
+                } else {
+                    self.cap
+                }
+            }
+        }
+    }
+
+    fn is_low(&self) -> bool {
+        u64::from(self.used()) * 2 > u64::from(self.cap)
+    }
+}
+
 /// What the host keeps for copies in the card's own memory
 /// ([`crate::shadow::cards`]): three lists of ours and the compare.
 struct CardWork {
@@ -4356,9 +4463,9 @@ struct CardWork {
     differs: (ID3D12Resource, usize, u64),
     /// Where the pieces that differ are fetched to: PC memory, mapped.
     fetched: Option<(ID3D12Resource, usize, u64)>,
-    /// The dwords of `differs` taken by plans whose results were not read
-    /// yet.
-    taken: u32,
+    /// Ring allocator over the dwords of `differs` (and `inflight.table[1..]`)
+    /// taken by plans whose results have not been read yet.
+    ring: DiffersRing,
     /// Plans made and not done with (`Host::card_done`).
     out: u32,
     /// The fetch inside flights ([`inflight_fetch`]), if it is on and was
@@ -4763,6 +4870,8 @@ struct CardPlan {
     /// The `CardInflight::landed` its [`CARD_FETCH`] was told: which of its
     /// tickets got a slot ([`inflight_gets_slot`]).
     inflight_landed: u32,
+    /// Allocation handle in `CardWork::ring`, freed in `Host::card_done`.
+    ring_id: u64,
 }
 
 /// What made a copy or fill step (`Step::Copy`, `Step::Fill`), for the
@@ -8924,10 +9033,30 @@ impl Host {
         use crate::texevents::Hosted;
         // The kept textures' look at the card's memory, once a submission.
         crate::mips::submission();
-        let ops = crate::mips::take();
+        // On Wine/Linux, pace large mip-streaming bursts across frames so a
+        // sudden 50-75 ms burst of `CreatePlacedResource` calls when entering a
+        // new city block never stalls a single frame. Always allow at least one
+        // op per frame for forward progress, and widen the budget during heavy
+        // backlogs (>256 queued ops, e.g. initial loads).
+        static MIPS_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        static MIPS_SPENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let pace = on_wine();
+        let frame = crate::frame::current();
+        if pace && MIPS_FRAME.load(Ordering::Relaxed) != frame {
+            MIPS_FRAME.store(frame, Ordering::Relaxed);
+            MIPS_SPENT_US.store(0, Ordering::Relaxed);
+        }
+        let already_us = if pace { MIPS_SPENT_US.load(Ordering::Relaxed) } else { 0 };
+        if pace && already_us >= 6_000 {
+            return;
+        }
+        let mut ops = crate::mips::take();
         if ops.is_empty() {
             return;
         }
+        let budget_us: u64 = if ops.len() > 256 { 16_000 } else { 6_000 };
+        let start = std::time::Instant::now();
+        let mut cut = ops.len();
         let _zone = larp_tracy::zone!("mips: the handles' copies");
         struct Seen {
             hosted: std::sync::Arc<Hosted>,
@@ -8972,7 +9101,11 @@ impl Host {
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 let mut barriers = Vec::new();
-                for op in &ops {
+                for (idx, op) in ops.iter().enumerate() {
+                    if pace && idx > 0 && already_us + start.elapsed().as_micros() as u64 >= budget_us {
+                        cut = idx;
+                        break;
+                    }
                     match op {
                         Op::Upload { into, buffer, copies } => {
                             buffers.push(buffer.clone());
@@ -9070,7 +9203,14 @@ impl Host {
             retire(buffer);
         }
         drop(seen);
+        if cut < ops.len() {
+            let rest = ops.split_off(cut);
+            crate::mips::put_back(rest);
+        }
         drop(ops);
+        if pace {
+            MIPS_SPENT_US.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
         for (handle, _) in shows {
             let slots = crate::texevents::slots_showing(handle);
             crate::mips::remade(slots.len() as u64);
@@ -9255,7 +9395,7 @@ impl Host {
                 pso,
                 differs: (differs, data as usize, RESULTS),
                 fetched: None,
-                taken: 0,
+                ring: DiffersRing::new((RESULTS / 4) as u32),
                 out: 0,
                 inflight: if inflight_fetch() { self.make_card_inflight(RESULTS) } else { None },
             })
@@ -9557,6 +9697,7 @@ impl Host {
         // The copies' buffers live until the flight lands.
         let held: Vec<Arc<crate::shadow::Shadow>> = copies.into_iter().flat_map(|c| [c.src, c.dst]).collect();
         drop(order);
+        let ring_id = work.ring.begin_plan();
         let mut plan = CardPlan {
             ranges: Vec::new(),
             check: None,
@@ -9565,10 +9706,10 @@ impl Host {
             sent_as,
             inflight: false,
             inflight_landed: 0,
+            ring_id,
         };
         // Each byte once, as the copy-back joins the declared ranges. The
-        // results go behind those of plans still in the air.
-        let mut at = work.taken;
+        // results go into free ring slots behind those of plans still in the air.
         for (shadow, ranges) in &declared {
             let mut sorted = ranges.clone();
             sorted.sort_unstable();
@@ -9584,7 +9725,14 @@ impl Host {
                 let Some(span) = shadow.card_span(from, to) else {
                     continue;
                 };
-                let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
+                let (at, compared) = if twin {
+                    match work.ring.alloc(ring_id, span.pieces) {
+                        Some(at) => (at, true),
+                        None => (0, false),
+                    }
+                } else {
+                    (0, false)
+                };
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
                     declared: (from, to),
@@ -9592,12 +9740,8 @@ impl Host {
                     at,
                     compared,
                 });
-                if compared {
-                    at += span.pieces;
-                }
             }
         }
-        work.taken = at;
         if plan.ranges.iter().any(|r| r.compared) {
             let Some(check) = work.check.pop().or_else(|| self.own_pair()) else {
                 fail(format_args!("no host list for the compare of host copies in the card's memory"));
@@ -9685,21 +9829,19 @@ impl Host {
         Some(plan)
     }
 
-    /// With [`late`]: whether the compare's result area is half taken by
-    /// plans in the air. It starts from the beginning only when no plan is
-    /// out, so the caller lets the flights land first.
+    /// With [`late`]: whether the compare's result ring is more than half
+    /// occupied by plans still in the air.
     fn card_results_low(&self) -> bool {
         CARD_WORK
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_some_and(|work| u64::from(work.taken) * 8 > work.differs.2)
+            .is_some_and(|work| work.ring.is_low())
     }
 
     /// The plan's submission has run and its results were read
-    /// ([`Host::card_back`]): its lists are free for the next plan. Called
-    /// when nothing of ours is on the card, so the compare's results start
-    /// from the beginning again.
+    /// ([`Host::card_back`]): its lists and result-ring slots are free for
+    /// later plans.
     fn card_done(&self, plan: CardPlan) {
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(work) = work.as_mut() else {
@@ -9709,10 +9851,9 @@ impl Host {
             if check { work.check.push(list) } else { work.sync.push(list) }
         }
         work.out = work.out.saturating_sub(1);
-        // With the relay other plans may be on the card, their results
-        // not read yet: the area starts again only when none is out.
+        work.ring.free_plan(plan.ring_id);
         if !late() || work.out == 0 {
-            work.taken = 0;
+            work.ring.reset();
         }
     }
 
@@ -14953,6 +15094,7 @@ struct Meter {
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
+    prev_spike: ([u64; 8], [u64; 4], [u64; 2], u64),
 }
 
 impl Meter {
@@ -14969,6 +15111,7 @@ impl Meter {
             intervals: Vec::new(),
             caption: None,
             plots: Plots::new(),
+            prev_spike: ([0; 8], [0; 4], [0; 2], 0),
         }
     }
 
@@ -15027,18 +15170,15 @@ impl Meter {
                     .map_or(0, |ms| ms.saturating_mul(1000))
             });
             if limit_us != 0 {
-                static PREV: Mutex<([u64; 8], [u64; 4], [u64; 2], u64)> =
-                    Mutex::new(([0; 8], [0; 4], [0; 2], 0));
                 let cur_p: [u64; 8] = std::array::from_fn(|i| PREP_STAGES[i].load(Ordering::Relaxed));
                 let cur_t: [u64; 4] = std::array::from_fn(|i| TEX_SUB[i].load(Ordering::Relaxed));
                 let cur_s: [u64; 2] = std::array::from_fn(|i| SUBMISSION_US[i].load(Ordering::Relaxed));
                 let cur_d = crate::draw::drawn();
-                let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
                 if u64::from(us) >= limit_us {
-                    let dp = |i: usize| cur_p[i].saturating_sub(prev.0[i]) as f64 / 1000.0;
-                    let dt = |i: usize| cur_t[i].saturating_sub(prev.1[i]) as f64 / 1000.0;
-                    let ds = |i: usize| cur_s[i].saturating_sub(prev.2[i]) as f64 / 1000.0;
-                    let dd = cur_d.saturating_sub(prev.3);
+                    let dp = |i: usize| cur_p[i].saturating_sub(self.prev_spike.0[i]) as f64 / 1000.0;
+                    let dt = |i: usize| cur_t[i].saturating_sub(self.prev_spike.1[i]) as f64 / 1000.0;
+                    let ds = |i: usize| cur_s[i].saturating_sub(self.prev_spike.2[i]) as f64 / 1000.0;
+                    let dd = cur_d.saturating_sub(self.prev_spike.3);
                     tracing::info!(
                         "spike: {:.1} ms (draws={dd}, prep={:.2} ms, gpu_wait={:.2} ms | run_def={:.2}, tex={:.2} \
                          [mips={:.2}, drain={:.2}, due={:.2}, open={:.2}], small={:.2}, card_before={:.2})",
@@ -15055,7 +15195,7 @@ impl Meter {
                         dp(7),
                     );
                 }
-                *prev = (cur_p, cur_t, cur_s, cur_d);
+                self.prev_spike = (cur_p, cur_t, cur_s, cur_d);
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -19826,5 +19966,67 @@ mod fault_address_tests {
         assert!(fault_in(raw, source).ends_with("below its source)"));
         let va = sign_extended_fault(raw).unwrap_or(raw);
         assert_eq!(fault_in(va, source), " (fault at source +0x40000)");
+    }
+}
+
+#[cfg(test)]
+mod differs_ring_tests {
+    use super::DiffersRing;
+
+    #[test]
+    fn pipelined_plans_wrap_without_draining_or_triggering_low() {
+        let mut ring = DiffersRing::new(100);
+        let mut inflight: std::collections::VecDeque<(u64, u32, u32)> = std::collections::VecDeque::new();
+        // Keep 3 plans continuously in flight for 500 iterations (well past
+        // multiple full wraps of the 100-dword ring).
+        for _ in 0..500 {
+            let id = ring.begin_plan();
+            let at = ring.alloc(id, 12).expect("ring must wrap and allocate");
+            assert!(at + 12 <= 100);
+            // Verify no overlap with any currently live plan.
+            for &(_, s, e) in &inflight {
+                assert!(at + 12 <= s || at >= e, "overlap [{at}, {}) with [{s}, {e})", at + 12);
+            }
+            inflight.push_back((id, at, at + 12));
+            assert!(!ring.is_low(), "live usage {} should never exceed half", ring.used());
+            if inflight.len() == 3 {
+                let (old, _, _) = inflight.pop_front().unwrap();
+                ring.free_plan(old);
+            }
+        }
+        while let Some((old, _, _)) = inflight.pop_front() {
+            ring.free_plan(old);
+        }
+        assert_eq!(ring.used(), 0);
+    }
+
+    #[test]
+    fn exact_full_boundary_distinguishes_full_from_empty() {
+        let mut ring = DiffersRing::new(100);
+        let p1 = ring.begin_plan();
+        assert_eq!(ring.alloc(p1, 30), Some(0));
+        let p2 = ring.begin_plan();
+        assert_eq!(ring.alloc(p2, 70), Some(30));
+        assert_eq!(ring.used(), 100);
+        assert!(ring.is_low());
+        assert_eq!(ring.alloc(p2, 1), None);
+
+        // Free p1 -> [0, 30) becomes free, p3 wraps to 0..30 making head == tail == 30 (FULL).
+        ring.free_plan(p1);
+        assert_eq!(ring.used(), 70);
+        let p3 = ring.begin_plan();
+        assert_eq!(ring.alloc(p3, 30), Some(0));
+        assert_eq!(ring.used(), 100);
+        assert_eq!(ring.alloc(p3, 1), None);
+
+        // Free p2 -> [30, 100) becomes free again.
+        ring.free_plan(p2);
+        assert_eq!(ring.used(), 30);
+        assert!(!ring.is_low());
+        let p4 = ring.begin_plan();
+        assert_eq!(ring.alloc(p4, 20), Some(30));
+        ring.free_plan(p3);
+        ring.free_plan(p4);
+        assert_eq!(ring.used(), 0);
     }
 }

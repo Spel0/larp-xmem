@@ -653,7 +653,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
-            p.dropped_once.load(Ordering::Relaxed),
+            // On Wine/Linux with `LARP_PIPELINE_WAIT_MS` set, keep non-lasting
+            // draws budgeted while background workers compile the pipeline:
+            // flipping `dropped_once` on draw #1 caused draw #2 (microseconds
+            // later in the same frame) to enter the unbounded `DefaultPath`
+            // and stall the title thread for 300-400 ms on RADV mesh compiles.
+            !crate::host::on_wine() && p.dropped_once.load(Ordering::Relaxed),
             pipeline_wait_budget(),
             quad_variant_waits(),
         ) {
