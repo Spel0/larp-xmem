@@ -369,6 +369,44 @@ class LauncherConfig:
                 lines.append(f'{k}="{v}"')
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    def reset_to_xmem_defaults(self) -> None:
+        """Clears foreign/non-default env vars while keeping user paths and display preferences."""
+        self.extra.clear()
+        self.overrides.clear()
+
+
+XMEM_RECOMMENDED_DEFAULTS: dict[str, str] = {
+    "LARP_RADV_TRANSFER_QUEUE": "1",
+    "LARP_WAIT_SPIN_US": "50",
+    "LARP_PIPELINE_WAIT_MS": "8",
+    "WINEDEBUG": "-all",
+    "VKD3D_DEBUG": "none",
+    "VKD3D_SHADER_DEBUG": "none",
+    "GLIBC_TUNABLES": "glibc.pthread.rseq=0",
+    "DISABLE_LSFGVK": "1",
+}
+
+
+def detect_non_default_settings(cfg: LauncherConfig, path: Path | None = None) -> list[str]:
+    """Returns human-readable descriptions of settings differing from larp-xmem defaults."""
+    diffs: list[str] = []
+    if path is not None and path.is_file():
+        first_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
+        if first_line and "Managed by larp-xmem launcher" not in first_line[0]:
+            diffs.append("Config file was not created by larp-xmem (possible other fork)")
+    for k, v in sorted(cfg.extra.items()):
+        if k in XMEM_RECOMMENDED_DEFAULTS:
+            if v != XMEM_RECOMMENDED_DEFAULTS[k]:
+                diffs.append(f"{k}={v} (recommended: {XMEM_RECOMMENDED_DEFAULTS[k]})")
+        else:
+            diffs.append(f"{k}={v} (non-default / other fork)")
+    for k, v in sorted(cfg.overrides.items()):
+        if k in XMEM_RECOMMENDED_DEFAULTS and v != XMEM_RECOMMENDED_DEFAULTS[k]:
+            diffs.append(f"Override {k}={v} (recommended: {XMEM_RECOMMENDED_DEFAULTS[k]})")
+        elif k in ("LARP_ASYNC_COMPUTE", "LARP_RECOMP", "LARP_PIPELINE_BLOBS", "LARP_REBAR_FED_HEAP", "VKD3D_CONFIG"):
+            diffs.append(f"Override {k}={v}")
+    return diffs
+
 
 def run_selftest() -> int:
     import tempfile
@@ -423,6 +461,16 @@ def run_selftest() -> int:
     assert is_recommended_proton("proton-cachyos-10.0") is False
     assert is_recommended_proton("GE-Proton10-32") is True
     assert is_recommended_proton("Proton - Experimental") is False
+    with tempfile.TemporaryDirectory() as td:
+        fp = Path(td) / "linux.env"
+        fp.write_text('# From another fork\nLARP_REBAR_FED_HEAP="1"\nLARP_WAIT_SPIN_US="0"\n', encoding="utf-8")
+        foreign = LauncherConfig.load(fp)
+        diffs = detect_non_default_settings(foreign, fp)
+        assert any("LARP_REBAR_FED_HEAP" in d for d in diffs)
+        assert any("LARP_WAIT_SPIN_US" in d for d in diffs)
+        foreign.reset_to_xmem_defaults()
+        foreign.save(fp)
+        assert detect_non_default_settings(LauncherConfig.load(fp), fp) == []
     import steam_shortcut
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
@@ -1173,6 +1221,12 @@ def run_gui() -> int:
             self.repair_btn.clicked.connect(self._run_setup)
             save_row.addWidget(self.repair_btn)
 
+            self.reset_defaults_btn = QPushButton("Reset Defaults")
+            self.reset_defaults_btn.setObjectName("ghost")
+            self.reset_defaults_btn.setToolTip("Restore recommended larp-xmem defaults (keeps your game path & display settings).")
+            self.reset_defaults_btn.clicked.connect(self._reset_defaults_clicked)
+            save_row.addWidget(self.reset_defaults_btn)
+
             self.remove_steam_btn = QPushButton("Remove from Steam")
             self.remove_steam_btn.setObjectName("ghost")
             self.remove_steam_btn.setToolTip("Remove the non-Steam shortcut and its grid artwork from Steam.")
@@ -1197,6 +1251,55 @@ def run_gui() -> int:
             self._sync_setup_state()
             self._sync_steam_btn()
             self._check_updates()
+            QTimer.singleShot(200, self._check_non_default_settings)
+
+        def _check_non_default_settings(self) -> None:
+            if not CONFIG_PATH.is_file():
+                return
+            diffs = detect_non_default_settings(self.cfg, CONFIG_PATH)
+            if not diffs:
+                return
+            preview = "\n".join(f"  • {d}" for d in diffs[:10])
+            if len(diffs) > 10:
+                preview += f"\n  … and {len(diffs) - 10} more"
+            reply = QMessageBox.warning(
+                self,
+                "Non-default settings detected",
+                "Your linux.env contains settings that differ from larp-xmem's recommended defaults "
+                "(for example from another fork or older config):\n\n"
+                f"{preview}\n\n"
+                "Recreate linux.env with larp-xmem defaults?\n"
+                "(Your game path, runtime home, Proton build, and display preferences will be kept, "
+                "and the old file will be backed up to linux.env.bak.)",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if reply == QMessageBox.Yes:
+                self._apply_xmem_defaults()
+
+        def _reset_defaults_clicked(self) -> None:
+            reply = QMessageBox.question(
+                self,
+                "Reset to larp-xmem Defaults",
+                "Clear custom/foreign environment variables and restore larp-xmem's recommended defaults?\n"
+                "(Your game path, runtime home, Proton build, and display settings will be kept.)",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if reply == QMessageBox.Yes:
+                self._apply_xmem_defaults()
+
+        def _apply_xmem_defaults(self) -> None:
+            import shutil
+
+            if CONFIG_PATH.is_file():
+                shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_suffix(".env.bak"))
+            self._ready_for_autosave = False
+            self.cfg.reset_to_xmem_defaults()
+            self.env_edit.setPlainText("")
+            self._ready_for_autosave = True
+            self._collect_cfg().save(CONFIG_PATH)
+            self.status_lbl.setText(f"Restored larp-xmem defaults  •  Backup: {CONFIG_PATH.name}.bak")
 
         def _check_updates(self) -> None:
             if not os.environ.get("APPIMAGE") or self.version in ("", "dev"):
