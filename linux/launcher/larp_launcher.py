@@ -78,12 +78,12 @@ CONSOLE_PROFILES = [
     ("Xbox Series S", "series-s"),
 ]
 MIP_BIAS_MODES = [
-    ("Off (Default)", ""),
     ("Soft (Recommended)", "auto-soft"),
     ("Sharp", "auto"),
+    ("Off", "off"),
 ]
 SHARPENING_MODES = [
-    ("Off", ""),
+    ("Off", "off"),
     ("0.1", "0.1"),
     ("0.2", "0.2"),
     ("0.3", "0.3"),
@@ -338,8 +338,8 @@ class LauncherConfig:
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
     fsr4_model: str = ""
-    mip_bias: str = ""
-    sharpening: str = ""
+    mip_bias: str = "auto-soft"
+    sharpening: str = "0.4"
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
@@ -414,9 +414,18 @@ class LauncherConfig:
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         legacy_int8 = raw.pop("LARP_FSR4_INT8", "") == "1"
         cfg.fsr4_model = raw.pop("LARP_FSR4_MODEL", "").strip().lower() or ("int8" if legacy_int8 else "")
-        cfg.mip_bias = raw.pop("LARP_MIP_BIAS", "").strip().lower()
-        sharp_raw = raw.pop("LARP_SHARPENING", "").strip().lower()
-        cfg.sharpening = "" if sharp_raw in ("", "off", "0", "0.0") else sharp_raw
+        mb_raw = raw.pop("LARP_MIP_BIAS", None)
+        if mb_raw is None:
+            cfg.mip_bias = "auto-soft"
+        else:
+            mb_clean = mb_raw.strip().lower()
+            cfg.mip_bias = "off" if mb_clean in ("", "off", "0", "0.0") else mb_clean
+        sharp_raw = raw.pop("LARP_SHARPENING", None)
+        if sharp_raw is None:
+            cfg.sharpening = "0.4"
+        else:
+            sh_clean = sharp_raw.strip().lower()
+            cfg.sharpening = "off" if sh_clean in ("", "off", "0", "0.0") else sh_clean
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
@@ -459,13 +468,11 @@ class LauncherConfig:
             env["LARP_FSR4_MODEL"] = self.fsr4_model
         else:
             env.pop("LARP_FSR4_MODEL", None)
-        if self.mip_bias and self.upscaler != "off":
-            env["LARP_MIP_BIAS"] = self.mip_bias
+        if self.upscaler != "off":
+            env["LARP_MIP_BIAS"] = self.mip_bias or "off"
+            env["LARP_SHARPENING"] = self.sharpening or "off"
         else:
             env.pop("LARP_MIP_BIAS", None)
-        if self.sharpening and self.upscaler != "off":
-            env["LARP_SHARPENING"] = self.sharpening
-        else:
             env.pop("LARP_SHARPENING", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
@@ -636,6 +643,20 @@ def run_selftest() -> int:
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
         assert env["MANGOHUD"] == "1"
+        assert loaded.mip_bias == "auto-soft"
+        assert loaded.sharpening == "0.4"
+        assert env["LARP_MIP_BIAS"] == "auto-soft"
+        assert env["LARP_SHARPENING"] == "0.4"
+        loaded.mip_bias = "off"
+        loaded.sharpening = "off"
+        loaded.save(p)
+        loaded_off = LauncherConfig.load(p)
+        assert loaded_off.mip_bias == "off"
+        assert loaded_off.sharpening == "off"
+        loaded_off.upscaler = "off"
+        env_no_up = loaded_off.to_env_dict()
+        assert "LARP_MIP_BIAS" not in env_no_up
+        assert "LARP_SHARPENING" not in env_no_up
         loaded.resolution = "1920x1080"
         env16 = loaded.to_env_dict()
         assert "LARP_EXPERIMENTAL_VIRTUAL_HUD" not in env16
@@ -1834,8 +1855,8 @@ def run_gui() -> int:
             self.cfg.upscaler = str(self.up_cb.currentData() or "fsr").strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.fsr4_model = str(self.fsr4_model_cb.currentData() or "") if self._fsr4_options else ""
-            self.cfg.mip_bias = str(self.mip_bias_cb.currentData() or "")
-            self.cfg.sharpening = str(self.sharp_cb.currentData() or "")
+            self.cfg.mip_bias = str(self.mip_bias_cb.currentData() or "off")
+            self.cfg.sharpening = str(self.sharp_cb.currentData() or "off")
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             gen_choice = str(self.fg_gen_cb.currentData() or "auto")
             if gen_choice == "auto":
