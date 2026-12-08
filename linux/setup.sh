@@ -19,14 +19,14 @@ usage() {
   cat <<'EOF'
 Usage: linux/setup.sh [options]
 
-Prepare runtime directories, Proton prefix, native d3dcompiler_47.dll (for ray tracing),
-and optional NVIDIA DLSS symlinks outside the larp repository.
+Prepare runtime directories, Windows 11 Proton prefix (for frame generation),
+native d3dcompiler_47.dll (for ray tracing), and optional FSR/DLSS files outside the repository.
 
 Options:
   --check              Check current Linux setup status without modifying anything
   --dlss-dir <dir>     Copy/symlink user-provided nvngx_dlss.dll from <dir>
-  --skip-d3dcompiler   Skip winetricks installation of native d3dcompiler_47.dll
-  --force-d3dcompiler  Reinstall native d3dcompiler_47.dll via winetricks even if present
+  --skip-d3dcompiler   Skip downloading native d3dcompiler_47.dll
+  --force-d3dcompiler  Re-download native d3dcompiler_47.dll even if present
   --skip-fsr           AMD: do not fetch AMD's signed FidelityFX DLLs (FSR 4 upscaling and frame generation)
   -h, --help           Show this help message
 EOF
@@ -86,6 +86,11 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   printf '  winetricks:  %s\n' "$(command -v winetricks || echo MISSING)"
   if [[ -f "$WINEPREFIX/pfx/system.reg" ]]; then
     printf '  prefix init: yes\n'
+    if grep -q '"ProductName"="Microsoft Windows 11"' "$WINEPREFIX/pfx/system.reg" 2>/dev/null; then
+      printf '  win version: Windows 11\n'
+    else
+      printf '  win version: not Windows 11 (run setup to enable frame generation)\n'
+    fi
   else
     printf '  prefix init: no\n'
   fi
@@ -157,8 +162,11 @@ export GAMEID="${GAMEID:-umu-default}"
 export PROTONPATH="$PROTON_DIR"
 
 if [[ ! -f "$WINEPREFIX/pfx/system.reg" ]]; then
-  printf 'Initializing Proton prefix at %s...\n' "$WINEPREFIX"
-  umu-run cmd /c exit 0
+  printf 'Initializing Windows 11 Proton prefix at %s...\n' "$WINEPREFIX"
+  umu-run winecfg /v win11
+elif ! grep -q '"ProductName"="Microsoft Windows 11"' "$WINEPREFIX/pfx/system.reg" 2>/dev/null; then
+  printf 'Setting Proton prefix Windows version to Windows 11 (for frame generation)...\n'
+  umu-run winecfg /v win11
 fi
 
 if [[ "$SKIP_D3DCOMPILER" -eq 0 ]]; then

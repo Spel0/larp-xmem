@@ -1,6 +1,6 @@
 # larp-xmem
 
-Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining the latest `origin/main` engine optimizations with `release/linux-v1.2.3` Linux/RADV support, targeted CPU/GPU ports from `vice-xmem`, and a standalone GUI launcher + AppImage.
+Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `v1.2.4` (`origin/main`) engine/stability updates with `release/linux-v1.2.3` Linux/RADV support, targeted CPU/GPU ports, and a standalone GUI launcher + AppImage — running cleanly on **stock RADV + stock Proton** with no custom Mesa/Wine patches required.
 
 ---
 
@@ -9,7 +9,7 @@ Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining the latest
 ### Option A: AppImage (No repo clone needed)
 1. Download `LarpXmem-x86_64.AppImage` from [Releases](https://github.com/DekompileDisDih/larp-xmem/releases).
 2. `chmod +x LarpXmem-x86_64.AppImage && ./LarpXmem-x86_64.AppImage`
-3. Pick your game executable & Proton build in **System**, then click **PLAY** (first launch automatically fetches native `d3dcompiler_47.dll` and FidelityFX FSR DLLs).
+3. Pick your game executable & Proton build in **System**, then click **PLAY** (first launch automatically initializes a Windows 11 prefix for frame generation, fetches native `d3dcompiler_47.dll`, and installs FidelityFX FSR 4 DLLs).
 
 ### Option B: Build from Source
 ```bash
@@ -17,7 +17,7 @@ Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining the latest
 sudo pacman -S clang lld llvm cargo-xwin directx-shader-compiler cabextract
 
 ./linux/build.sh
-./linux/setup.sh          # fetches native Windows SDK d3dcompiler_47.dll + FSR DLLs
+./linux/setup.sh          # initializes Windows 11 prefix + fetches native d3dcompiler_47.dll & FSR DLLs
 ./linux/run.sh            # or launch the GUI: python3 linux/launcher/larp_launcher.py
 ```
 - Press **`F9`** in-game for the performance overlay, **`F10`** for settings.
@@ -26,7 +26,7 @@ sudo pacman -S clang lld llvm cargo-xwin directx-shader-compiler cabextract
 
 ## Performance vs. Original `larp` (`v1.2.3-linux`)
 
-Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440 Ultrawide**, RT ON (`play.log` real rendered frames before 2× FG; FSR 4 Quality / Balanced):
+Measured on **AMD RX 9060 XT (16 GB, RDNA 4)** at **3440×1440 Ultrawide**, RT ON (`play.log` real rendered frames before 2× FG; FSR 4 Quality / Balanced):
 
 | Metric | Stock `larp v1.2.3-linux` | `larp-xmem` | Delta |
 |---|---|---|---|
@@ -43,15 +43,16 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4) + Ryzen 7 5800X3D** at **3440×1440
 
 ## Why It's Better
 
-- **Living Linux + `main` merge base:** Combines `release/linux-v1.2.3` with `origin/main` (`mimalloc`, macro-tile coalesced detiling, present fast-path, warm pipeline manifest + cached root signatures, 34% faster shader translation) plus upstream allocation-reuse & RAM-compaction commits.
-- **Background mip texture pre-creation & non-blocking `mips` trim:** Pre-creates streamed D3D12 placed textures on background detile worker threads (instead of stalling the GPU submit thread on `CreatePlacedResource`), cutting `mips` submit time 10×–15× (`0.16–0.39 ms`) and locking GPU utilization at `97–99%`.
+- **Upstream `v1.2.4` + Linux merge base:** Combines `release/linux-v1.2.3` with upstream `v1.2.4` (`mimalloc`, macro-tile coalesced detiling, present fast-path, warm pipeline manifest + cached root signatures, parallel DXC shader builds, `ResourceDesc1` 64-byte ABI & range-allocator crash fixes, Raw Input routing) plus 5 allocation-reuse commits (`descriptor/stage`, `finals`, `draw`/`primitive`, `frame`, `mips`).
+- **Background mip texture pre-creation & non-blocking `mips` trim:** Pre-creates streamed D3D12 placed textures on background detile worker threads (instead of stalling the GPU submit thread on `CreatePlacedResource`), adds lock-free `mips::take` and O(1) `FastMap`/`FastSet` lookups in `tex_send`, cutting `mips` submit time 10×–15× (`0.16–0.39 ms`) and locking GPU utilization at `95–99%`.
 - **ReBAR `GPU_UPLOAD` direct-write graphics heap (ON by default):** Writes announced graphics-heap updates directly into persistently mapped ReBAR VRAM (`LARP_REBAR_FED_HEAP=0` to disable; auto-falls back on non-ReBAR GPUs), slashing `small_send` 5×–10× and saving >1 GB VRAM + RAM.
 - **Coalesced `ExecuteCommandLists` submissions:** Prepends `mips_send`, `texture_drain`, and readback pre-lists into the submission's single `GRAPHICS` `ExecuteCommandLists` batch, cutting `tex_send` ~45–50%.
-- **Surgical native Rust recompilation (ON by default):** Replaces 52 hot pure-CPU title functions (`sync`, `lookup`, `alloc`, `lod`, `spatial`, `core_rt`, `jobs`, `stream_gc`) with native AVX2/Rust (`LARP_RECOMP=0` to disable).
+- **Surgical native Rust recompilation (ON by default):** Replaces 52 hot pure-CPU title functions (`sync`, `lookup`, `alloc`, `lod`, `spatial`, `core_rt`, `jobs`, `stream_gc`) with native Rust (`LARP_RECOMP=0` to disable) while leaving GPU-touching paths on `larp`'s clean hooks.
 - **AVX2 + BMI2 BCPack/BC7 decoder (`larp-formats`):** Replaces scalar BCPack with a 16-lane AVX2 rANS + BMI2 fast BC7 decoder (2.5×–3.8× texture decompression throughput, bit-exact with scalar fallback).
 - **DirectStorage contiguous read merging:** Coalesces adjacent disk reads (≤4 MiB / ≤64 KiB gap), cutting Wine disk read syscalls ~2× during city streaming.
-- **RADV GPU & async compute (ON by default):** Flat `global_store`/`global_atomic` UAV barrier fence fix, redundant UAV/global barrier deduplication, RADV hardware SDMA transfer queue (`LARP_RADV_TRANSFER_QUEUE=1`), and true `D3D12_COMMAND_LIST_TYPE_COMPUTE` async compute (`LARP_ASYNC_COMPUTE=0` to disable).
-- **Automatic physical-core thread spread (ON by default):** Automatically spreads title worker threads across distinct physical cores on symmetric/single-CCD SMT CPUs while keeping fast-core binding on hybrid/multi-CCD CPUs.
+- **RADV GPU & async compute (ON by default):** Flat `global_store`/`global_atomic` UAV barrier fence fix, redundant UAV/global barrier deduplication, RADV hardware SDMA transfer queue (`LARP_RADV_TRANSFER_QUEUE=1`), true `D3D12_COMMAND_LIST_TYPE_COMPUTE` async compute (`LARP_ASYNC_COMPUTE=0` to disable), and opt-in deferred pixel discards (`LARP_DEFER_DISCARDS=1`, off by default for RDNA 2 testing).
+- **Automatic physical-core thread spread (ON by default):** Automatically spreads title worker threads across distinct physical cores on symmetric/single-CCD SMT CPUs (`LARP_CORES=free` to disable) while keeping fast-core binding on hybrid/multi-CCD CPUs.
+- **Zero-hassle Linux launcher & AppImage:** Auto-detects Steam/Flatpak/Snap Proton builds and native display resolution, sets up a Windows 11 prefix + native Windows SDK `d3dcompiler_47.dll` (no `winetricks`) + FSR 4 DLLs automatically, includes Button Prompts (`LARP_PROMPTS`), Texture Detail, and Stream Budget controls, and supports SHA-256-verified in-app updates.
 
 ---
 
