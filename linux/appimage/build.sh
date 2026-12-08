@@ -17,9 +17,38 @@ python3 -m PyInstaller \
   --noconfirm --clean --onedir --name larp-xmem \
   --paths "$repo/linux/launcher" \
   --distpath "$work/dist" --workpath "$work/build" --specpath "$work" \
-  --collect-all PySide6 \
+  --exclude-module PySide6.QtQml \
+  --exclude-module PySide6.QtQuick \
+  --exclude-module PySide6.QtQuickWidgets \
+  --exclude-module PySide6.QtNetwork \
+  --exclude-module PySide6.QtSql \
+  --exclude-module PySide6.QtMultimedia \
+  --exclude-module PySide6.QtMultimediaWidgets \
+  --exclude-module PySide6.QtWebEngineCore \
+  --exclude-module PySide6.QtWebEngineWidgets \
+  --exclude-module PySide6.QtOpenGL \
+  --exclude-module PySide6.QtOpenGLWidgets \
+  --exclude-module PySide6.QtPrintSupport \
+  --exclude-module PySide6.QtSvg \
+  --exclude-module PySide6.QtTest \
+  --exclude-module PySide6.QtDBus \
+  --exclude-module PySide6.QtXml \
+  --exclude-module PySide6.QtConcurrent \
+  --exclude-module PySide6.QtPdf \
+  --exclude-module PySide6.QtCharts \
+  --exclude-module PySide6.Qt3DCore \
   --add-data "$repo/linux/launcher/larp-xmem.svg:." \
   "$repo/linux/launcher/larp_launcher.py"
+
+# Prune unused Qt6 runtime extras (translations, QML, unused plugins) to keep the AppImage lean.
+pyside_dir="$work/dist/larp-xmem/_internal/PySide6"
+if [[ -d "$pyside_dir" ]]; then
+  rm -rf "$pyside_dir/Qt/translations" "$pyside_dir/Qt/qml" "$pyside_dir/Qt/resources"
+  rm -rf "$pyside_dir/Qt/plugins/sqldrivers" "$pyside_dir/Qt/plugins/multimedia" \
+         "$pyside_dir/Qt/plugins/printsupport" "$pyside_dir/Qt/plugins/position" \
+         "$pyside_dir/Qt/plugins/geoservices" "$pyside_dir/Qt/plugins/tls" \
+         "$pyside_dir/Qt/plugins/networkinformation" "$pyside_dir/Qt/plugins/qmllint"
+fi
 
 app="$work/AppDir"
 mkdir -p "$app/usr/bin" "$app/usr/linux" "$app/usr/target/x86_64-pc-windows-msvc/release" "$app/usr/target/shader-replace"

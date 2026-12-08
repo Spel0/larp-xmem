@@ -244,12 +244,24 @@ case "$GPU_VENDOR" in
     # RADV is not: keep it.
     export LARP_AMD_GLASS_PREPASS="${LARP_AMD_GLASS_PREPASS:-1}"
     # FSR 4 in place of FSR 3.1, when this Proton can (larp_proton_has_fsr4).
-    if [[ "${LARP_FSR4_INT8:-0}" == "1" ]]; then
-      export PROTON_FSR4_RDNA3_UPGRADE="${PROTON_FSR4_RDNA3_UPGRADE:-1}"
-      export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
-    elif larp_proton_has_fsr4 "$PROTON_DIR"; then
-      export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+    fsr4_model="${LARP_FSR4_MODEL:-}"
+    if [[ -z "$fsr4_model" && "${LARP_FSR4_INT8:-0}" == "1" ]]; then
+      fsr4_model="int8"
     fi
+    case "${fsr4_model,,}" in
+      int8)
+        export PROTON_FSR4_RDNA3_UPGRADE="${PROTON_FSR4_RDNA3_UPGRADE:-1}"
+        export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+        ;;
+      off|none|3.1)
+        unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE
+        ;;
+      fp8|"")
+        if larp_proton_has_fsr4 "$PROTON_DIR"; then
+          export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+        fi
+        ;;
+    esac
     if [[ -z "${LARP_FSR_PATH:-}" && -f "$LARP_LINUX_FSR_DIR/amd_fidelityfx_loader_dx12.dll" ]]; then
       LARP_FSR_PATH="$(larp_to_wine_path "$LARP_LINUX_FSR_DIR")"
       export LARP_FSR_PATH

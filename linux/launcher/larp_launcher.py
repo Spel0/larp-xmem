@@ -31,10 +31,10 @@ UPSCALERS = ["fsr", "dlss", "none"]
 SCALES = ["quality", "balanced", "performance", "native"]
 FG_MODES = ["2x", "3x", "4x", "off"]
 FG_GENERATORS = [
-    ("Auto (FSR / DLSS)", "auto"),
-    ("FSR (AMD)", "fsr"),
-    ("XeFG (Intel)", "xefg"),
-    ("DLSS (NVIDIA)", "dlss"),
+    ("Auto", "auto"),
+    ("FSR", "fsr"),
+    ("XeFG", "xefg"),
+    ("DLSS", "dlss"),
 ]
 FRAME_CAPS = [
     ("Uncapped", ""),
@@ -151,6 +151,76 @@ def key_art_paths(game_exe: str) -> list[Path]:
     return [game_dir / "xbs_splash.png", game_dir / "xbs_logo_480.png"]
 
 
+def detect_gpu_arch() -> str:
+    """Detects primary GPU architecture from Linux DRM sysfs ('rdna4', 'rdna3', 'rdna2', 'amd', 'nvidia', 'intel', 'unknown')."""
+    best = "unknown"
+    rank = {"rdna4": 6, "rdna3": 5, "rdna2": 4, "amd": 3, "nvidia": 2, "intel": 1, "unknown": 0}
+    try:
+        for dev in sorted(Path("/sys/class/drm").glob("card*/device")):
+            v_file = dev / "vendor"
+            d_file = dev / "device"
+            if not v_file.is_file() or not d_file.is_file():
+                continue
+            vendor = v_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            did_str = d_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            try:
+                did = int(did_str, 16)
+            except ValueError:
+                continue
+            arch = "unknown"
+            if vendor == "0x1002":
+                if 0x7550 <= did <= 0x759F:
+                    arch = "rdna4"
+                elif (0x7440 <= did <= 0x74AF) or did in (0x15BF, 0x15C8, 0x150E, 0x1900):
+                    arch = "rdna3"
+                elif (0x73A0 <= did <= 0x73FF) or did in (0x164D, 0x1681, 0x163F):
+                    arch = "rdna2"
+                else:
+                    arch = "amd"
+            elif vendor == "0x10de":
+                arch = "nvidia"
+            elif vendor == "0x8086":
+                arch = "intel"
+            if rank[arch] > rank[best]:
+                best = arch
+    except OSError:
+        pass
+    return best
+
+
+def upscaler_options(arch: str) -> list[tuple[str, str]]:
+    """Returns valid Upscaler choices for the detected GPU architecture."""
+    if arch == "nvidia":
+        return [("DLSS", "dlss"), ("FSR", "fsr"), ("Game Default", "off")]
+    return [("FSR", "fsr"), ("Game Default", "off")]
+
+
+def fg_generator_options(arch: str) -> list[tuple[str, str]]:
+    """Returns valid Frame Generator choices for the detected GPU architecture."""
+    if arch == "nvidia":
+        return [("Auto", "auto"), ("DLSS", "dlss"), ("FSR", "fsr"), ("XeFG", "xefg")]
+    return [("Auto", "auto"), ("FSR", "fsr"), ("XeFG", "xefg")]
+
+
+def fg_mode_options(arch: str, generator: str) -> list[str]:
+    """Returns valid Frame Generation multipliers for the detected GPU and generator."""
+    gen = generator.lower()
+    if gen == "auto":
+        gen = "dlss" if arch == "nvidia" else "fsr"
+    if (arch == "nvidia" and gen == "dlss") or (arch == "intel" and gen == "xefg"):
+        return ["2x", "3x", "4x", "off"]
+    return ["2x", "off"]
+
+
+def fsr4_model_options(arch: str) -> list[tuple[str, str]]:
+    """Returns FSR version/model dropdown choices for the detected GPU architecture."""
+    if arch == "rdna4":
+        return [("FSR 4 (FP8)", "fp8"), ("FSR 4 (INT8)", "int8"), ("FSR 3.1", "off")]
+    if arch in ("rdna3", "rdna2", "amd"):
+        return [("FSR 4 (INT8)", "int8"), ("FSR 3.1", "off")]
+    return []
+
+
 def is_ultrawide_resolution(res: str) -> bool:
     """Returns True when a WxH resolution string is wider than 16:9 (e.g. 3440x1440, 5120x1440)."""
     parts = res.lower().strip().split("x")
@@ -245,7 +315,7 @@ class LauncherConfig:
     hud_scale: str = "100%"
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
-    fsr4_int8: bool = False
+    fsr4_model: str = ""
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
@@ -317,7 +387,8 @@ class LauncherConfig:
         cfg.hud_scale = raw.pop("LARP_HUD_SCALE", "") or "100%"
         cfg.upscaler = raw.pop("LARP_UPSCALER", cfg.upscaler)
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
-        cfg.fsr4_int8 = raw.pop("LARP_FSR4_INT8", "") == "1"
+        legacy_int8 = raw.pop("LARP_FSR4_INT8", "") == "1"
+        cfg.fsr4_model = raw.pop("LARP_FSR4_MODEL", "").strip().lower() or ("int8" if legacy_int8 else "")
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
@@ -354,10 +425,11 @@ class LauncherConfig:
             env.pop("LARP_HUD_SCALE", None)
         env["LARP_UPSCALER"] = self.upscaler
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
-        if self.fsr4_int8:
-            env["LARP_FSR4_INT8"] = "1"
+        env.pop("LARP_FSR4_INT8", None)
+        if self.fsr4_model:
+            env["LARP_FSR4_MODEL"] = self.fsr4_model
         else:
-            env.pop("LARP_FSR4_INT8", None)
+            env.pop("LARP_FSR4_MODEL", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
         if self.fsr_fg_version and self.fsr_fg_version != "default":
@@ -921,16 +993,17 @@ def run_gui() -> int:
             self.box = QVBoxLayout(self)
             self.box.setContentsMargins(0, 0, 0, 0)
             self.box.setSpacing(0)
-            self.count = 0
+            self._items: list[tuple[QFrame | None, QWidget]] = []
 
         def add(self, title: str, desc: str, control: QWidget) -> QWidget:
-            if self.count:
-                d = QFrame()
-                d.setObjectName("divider")
-                self.box.addWidget(d)
+            divider: QFrame | None = None
+            if self._items:
+                divider = QFrame()
+                divider.setObjectName("divider")
+                self.box.addWidget(divider)
             row = QWidget()
             h = QHBoxLayout(row)
-            h.setContentsMargins(18, 12, 18, 12)
+            h.setContentsMargins(18, 11, 18, 11)
             text = QVBoxLayout()
             text.setSpacing(2)
             text.addWidget(label(title, "rowtitle"))
@@ -940,8 +1013,18 @@ def run_gui() -> int:
             h.addSpacing(24)
             h.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
             self.box.addWidget(row)
-            self.count += 1
+            self._items.append((divider, row))
             return row
+
+        def set_row_visible(self, target: QWidget, visible: bool) -> None:
+            target.setVisible(visible)
+            seen_visible = False
+            for divider, row in self._items:
+                is_vis = not row.isHidden()
+                if divider is not None:
+                    divider.setVisible(is_vis and seen_visible)
+                if is_vis:
+                    seen_visible = True
 
     def make_page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayout]:
         inner = QWidget()
@@ -1038,7 +1121,7 @@ def run_gui() -> int:
             brand = QVBoxLayout()
             brand.setSpacing(0)
             brand.addWidget(label("LARP XMEM", "wordmark"))
-            brand.addWidget(label(f"LINUX RDNA  •  {self.version}", "wordmarksub"))
+            brand.addWidget(label(f"LINUX  •  {self.version}", "wordmarksub"))
             top.addLayout(brand)
             top.addSpacing(32)
 
@@ -1071,13 +1154,6 @@ def run_gui() -> int:
             hv.setSpacing(14)
             hv.addStretch(2)
             hv.addWidget(label("Ready to play", "herotitle"))
-            hv.addWidget(
-                label(
-                    "Auto-tuned for AMD RDNA & multi-core CPUs — zero-glitch visuals, async compute, and native recomp active.",
-                    "herosub",
-                    True,
-                )
-            )
 
             self.chips_row = QHBoxLayout()
             self.chips_row.setSpacing(8)
@@ -1116,9 +1192,21 @@ def run_gui() -> int:
             hv.addWidget(self.progress)
             self.stack.addWidget(hero)
 
-            # Page 1: Graphics & VRAM
-            gfx_area, gv = make_page("Graphics & VRAM", "Display output, FSR/DLSS scaling, frame pacing, and VRAM budget.")
-            g_disp = group(gv, "Display & Upscaling")
+            # Page 1: Graphics
+            gfx_area, gv = make_page("Graphics", "Display, ultrawide HUD, upscaling, frame generation, and quality.")
+            self.gpu_arch = detect_gpu_arch()
+            self._fsr4_options = fsr4_model_options(self.gpu_arch)
+
+            # Detect primary monitor refresh rate for default frame rate cap
+            screen = QApplication.primaryScreen()
+            mon_hz = int(round(screen.refreshRate())) if screen is not None else 0
+            if not (30 <= mon_hz <= 360):
+                mon_hz = 0
+            if not self.cfg.frame_rate and mon_hz > 0:
+                self.cfg.frame_rate = str(mon_hz)
+
+            # Card 1: Display
+            g_disp = group(gv, "Display")
             self.res_cb = ComboBox()
             self.res_cb.setEditable(True)
             res_options = list(RESOLUTIONS)
@@ -1127,7 +1215,7 @@ def run_gui() -> int:
             self.res_cb.addItems(res_options)
             self.res_cb.setCurrentText(self.cfg.resolution)
             self.res_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_disp.add("Resolution", "Supports native 21:9 (3440x1440) and 32:9 (5120x1440) ultrawide.", self.res_cb)
+            g_disp.add("Resolution", "Native 16:9, 21:9, or 32:9 output.", self.res_cb)
 
             self.mode_cb = ComboBox()
             for lbl, val in DISPLAY_MODES:
@@ -1135,7 +1223,7 @@ def run_gui() -> int:
             m_idx = next((i for i, (_, v) in enumerate(DISPLAY_MODES) if v == self.cfg.display_mode), 0)
             self.mode_cb.setCurrentIndex(m_idx)
             self.mode_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_disp.add("Display Mode", "Borderless, exclusive Fullscreen, or Windowed (LARP_DISPLAY_MODE).", self.mode_cb)
+            g_disp.add("Display Mode", "Borderless, Fullscreen, or Windowed.", self.mode_cb)
 
             self.hdr_cb = ComboBox()
             for lbl, val in HDR_MODES:
@@ -1143,39 +1231,98 @@ def run_gui() -> int:
             h_idx = next((i for i, (_, v) in enumerate(HDR_MODES) if v == self.cfg.hdr), 0)
             self.hdr_cb.setCurrentIndex(h_idx)
             self.hdr_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_disp.add("HDR10 Output", "HDR10 output on HDR-capable Wayland displays (LARP_HDR + PROTON_ENABLE_HDR).", self.hdr_cb)
+            g_disp.add("HDR10 Output", "HDR10 on capable Wayland displays.", self.hdr_cb)
 
+            self.cap_cb = ComboBox()
+            cap_choices: list[tuple[str, str]] = []
+            if mon_hz > 0:
+                cap_choices.append((f"Monitor ({mon_hz} Hz)", str(mon_hz)))
+            for lbl, val in FRAME_CAPS:
+                if val and val == str(mon_hz):
+                    continue
+                cap_choices.append((lbl, val))
+            if self.cfg.frame_rate and all(v != self.cfg.frame_rate for _, v in cap_choices):
+                cap_choices.insert(0, (f"{self.cfg.frame_rate} FPS", self.cfg.frame_rate))
+            for lbl, val in cap_choices:
+                self.cap_cb.addItem(lbl, val)
+            cap_idx = next((i for i, (_, v) in enumerate(cap_choices) if v == self.cfg.frame_rate), 0)
+            self.cap_cb.setCurrentIndex(cap_idx)
+            self.cap_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("Frame Rate Cap", "Defaults to your monitor's refresh rate.", self.cap_cb)
+
+            # Card 2: Ultrawide HUD — shown only when an ultrawide resolution (> 16:9) is selected
+            self.uw_section = QWidget()
+            uw_v = QVBoxLayout(self.uw_section)
+            uw_v.setContentsMargins(0, 0, 0, 0)
+            uw_v.setSpacing(6)
+            g_uw = group(uw_v, "Ultrawide HUD")
+            self.uw_hud_cb = ComboBox()
+            for lbl, val in ULTRAWIDE_HUD_MODES:
+                self.uw_hud_cb.addItem(lbl, val)
+            uw_idx = next((i for i, (_, v) in enumerate(ULTRAWIDE_HUD_MODES) if v == self.cfg.ultrawide_hud), 0)
+            self.uw_hud_cb.setCurrentIndex(uw_idx)
+            self.uw_hud_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_uw.add("Ultrawide HUD", "Expands HUD, pause menu, and map while keeping loading screens 16:9.", self.uw_hud_cb)
+
+            self.hud_place_cb = ComboBox()
+            for lbl, val in HUD_PLACEMENTS:
+                self.hud_place_cb.addItem(lbl, val)
+            hp_idx = next((i for i, (_, v) in enumerate(HUD_PLACEMENTS) if v == self.cfg.hud_placement), 0)
+            self.hud_place_cb.setCurrentIndex(hp_idx)
+            self.hud_place_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_uw.add("HUD Placement", "Push HUD elements to screen edges or keep centered.", self.hud_place_cb)
+
+            self.hud_scale_cb = ComboBox()
+            self.hud_scale_cb.addItems(HUD_SCALES)
+            self.hud_scale_cb.setCurrentText(self.cfg.hud_scale if self.cfg.hud_scale in HUD_SCALES else "100%")
+            self.hud_scale_cb.currentTextChanged.connect(self._on_setting_changed)
+            g_uw.add("HUD Scale", "Scale HUD size on ultrawide displays.", self.hud_scale_cb)
+            gv.addWidget(self.uw_section)
+
+            # Card 3: Upscaling & Frame Generation
+            self.g_up = group(gv, "Upscaling & Frame Generation")
+            self._up_options = upscaler_options(self.gpu_arch)
             self.up_cb = ComboBox()
-            self.up_cb.addItems(UPSCALERS)
-            self.up_cb.setCurrentText(self.cfg.upscaler)
-            self.up_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_disp.add("Upscaler", "FSR 4 recommended on AMD RDNA.", self.up_cb)
+            for lbl, val in self._up_options:
+                self.up_cb.addItem(lbl, val)
+            up_idx = next((i for i, (_, v) in enumerate(self._up_options) if v == self.cfg.upscaler), 0)
+            self.up_cb.setCurrentIndex(up_idx)
+            self.up_cb.currentIndexChanged.connect(self._on_setting_changed)
+            self.g_up.add("Upscaler", "PC upscaler replacement, or Game Default (built-in console upscaler/TAA).", self.up_cb)
 
             self.scale_cb = ComboBox()
             self.scale_cb.addItems(SCALES)
             self.scale_cb.setCurrentText(self.cfg.upscaler_scale)
             self.scale_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_disp.add("Upscaler Quality", "Quality for sharpest image; Balanced for +20% GPU headroom.", self.scale_cb)
+            self.scale_row = self.g_up.add("Upscaler Quality", "Higher quality is sharper; Balanced/Performance boosts FPS.", self.scale_cb)
 
-            self.fsr4_int8_cb = QCheckBox("Enable FSR 4 INT8 (RDNA 2/3)")
-            self.fsr4_int8_cb.setChecked(self.cfg.fsr4_int8)
-            self.fsr4_int8_cb.toggled.connect(self._on_setting_changed)
-            g_disp.add("FSR 4 INT8", "Sets PROTON_FSR4_RDNA3_UPGRADE=1 for INT8 FSR 4 on RDNA 2/3 GPUs (leave off on RDNA 4 FP8).", self.fsr4_int8_cb)
+            self.fsr4_model_cb = ComboBox()
+            for lbl, val in self._fsr4_options:
+                self.fsr4_model_cb.addItem(lbl, val)
+            default_model = "fp8" if self.gpu_arch == "rdna4" else "int8"
+            cur_model = self.cfg.fsr4_model or default_model
+            fm_idx = next((i for i, (_, v) in enumerate(self._fsr4_options) if v == cur_model), 0)
+            if self._fsr4_options:
+                self.fsr4_model_cb.setCurrentIndex(fm_idx)
+            self.fsr4_model_cb.currentIndexChanged.connect(self._on_setting_changed)
+            self.fsr4_model_row = self.g_up.add("FSR Version", "Choose FSR 4 precision model or FSR 3.1.", self.fsr4_model_cb)
 
-            self.fg_cb = ComboBox()
-            self.fg_cb.addItems(FG_MODES)
-            self.fg_cb.setCurrentText(self.cfg.frame_gen)
-            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_disp.add("Frame Generation", "FSR / XeFG / DLSS frame generation (doubles displayed smoothness).", self.fg_cb)
-
+            self._fg_gen_options = fg_generator_options(self.gpu_arch)
             self.fg_gen_cb = ComboBox()
-            for lbl, val in FG_GENERATORS:
+            for lbl, val in self._fg_gen_options:
                 self.fg_gen_cb.addItem(lbl, val)
             gen_val = self.cfg.frame_generator or "auto"
-            gen_idx = next((i for i, (_, v) in enumerate(FG_GENERATORS) if v == gen_val), 0)
+            gen_idx = next((i for i, (_, v) in enumerate(self._fg_gen_options) if v == gen_val), 0)
             self.fg_gen_cb.setCurrentIndex(gen_idx)
             self.fg_gen_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_disp.add("Frame Generator", "FSR (default on AMD), Intel XeFG (with XeLL), or NVIDIA DLSS.", self.fg_gen_cb)
+            self.fg_gen_row = self.g_up.add("Frame Generator", "Backend used for frame generation.", self.fg_gen_cb)
+
+            self.fg_cb = ComboBox()
+            self._fg_modes = fg_mode_options(self.gpu_arch, self.cfg.frame_generator or "auto")
+            self.fg_cb.addItems(self._fg_modes)
+            self.fg_cb.setCurrentText(self.cfg.frame_gen if self.cfg.frame_gen in self._fg_modes else self._fg_modes[0])
+            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
+            self.g_up.add("Frame Generation", "Interpolated frames multiplier.", self.fg_cb)
 
             self.fsr_fg_ver_cb = ComboBox()
             for lbl, val in FSR_FG_VERSIONS:
@@ -1188,71 +1335,32 @@ def run_gui() -> int:
             )
             self.fsr_fg_ver_cb.setCurrentIndex(fg_idx)
             self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_disp.add("FSR FG Version", "Pin FSR frame generation version (LARP_FSR_FG_VERSION); use 3.1 if 4.0 misbehaves.", self.fsr_fg_ver_cb)
+            self.fsr_fg_ver_row = self.g_up.add("FSR FG Version", "Pin FSR frame generation version (3.1 or 4.0).", self.fsr_fg_ver_cb)
 
-            # Ultrawide HUD section — shown only when an ultrawide resolution (> 16:9) is selected
-            self.uw_section = QWidget()
-            uw_v = QVBoxLayout(self.uw_section)
-            uw_v.setContentsMargins(0, 0, 0, 0)
-            uw_v.setSpacing(6)
-            g_uw = group(uw_v, "Ultrawide HUD")
-            self.uw_hud_cb = ComboBox()
-            for lbl, val in ULTRAWIDE_HUD_MODES:
-                self.uw_hud_cb.addItem(lbl, val)
-            uw_idx = next((i for i, (_, v) in enumerate(ULTRAWIDE_HUD_MODES) if v == self.cfg.ultrawide_hud), 0)
-            self.uw_hud_cb.setCurrentIndex(uw_idx)
-            self.uw_hud_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_uw.add("Ultrawide HUD", "Full ultrawide HUD, pause menu, map, and world markers while keeping loading screens 16:9.", self.uw_hud_cb)
-
-            self.hud_place_cb = ComboBox()
-            for lbl, val in HUD_PLACEMENTS:
-                self.hud_place_cb.addItem(lbl, val)
-            hp_idx = next((i for i, (_, v) in enumerate(HUD_PLACEMENTS) if v == self.cfg.hud_placement), 0)
-            self.hud_place_cb.setCurrentIndex(hp_idx)
-            self.hud_place_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_uw.add("HUD Placement", "Push HUD elements to the screen edges or keep them centered (LARP_HUD_PLACEMENT).", self.hud_place_cb)
-
-            self.hud_scale_cb = ComboBox()
-            self.hud_scale_cb.addItems(HUD_SCALES)
-            if self.cfg.hud_scale in HUD_SCALES:
-                self.hud_scale_cb.setCurrentText(self.cfg.hud_scale)
-            else:
-                self.hud_scale_cb.setCurrentText("100%")
-            self.hud_scale_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_uw.add("HUD Scale", "Scale HUD size on ultrawide displays (LARP_HUD_SCALE).", self.hud_scale_cb)
-            gv.addWidget(self.uw_section)
-            self._sync_ultrawide_visibility()
-
-            g_pace = group(gv, "Frame Pacing & VRAM Control")
-            self.cap_cb = ComboBox()
-            for lbl, val in FRAME_CAPS:
-                self.cap_cb.addItem(lbl, val)
-            cap_idx = next((i for i, (_, v) in enumerate(FRAME_CAPS) if v == self.cfg.frame_rate), 0)
-            self.cap_cb.setCurrentIndex(cap_idx)
-            self.cap_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_pace.add("Frame Rate Cap", "Lock just below average real FPS for a flat, stutter-free frame-time graph.", self.cap_cb)
-
+            # Card 4: Quality & Controls
+            g_qual = group(gv, "Quality & Controls")
             self.tex_cb = ComboBox()
             self.tex_cb.addItems(TEX_DETAILS)
             self.tex_cb.setCurrentText(self.cfg.texture_detail)
             self.tex_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_pace.add("Texture Detail", "Lower by 1 level to save 1.5–3 GB VRAM on tighter GPUs.", self.tex_cb)
+            g_qual.add("Texture Detail", "Lower by 1 level to save 1.5–3 GB VRAM.", self.tex_cb)
 
             self.budget_cb = ComboBox()
             self.budget_cb.setEditable(True)
             self.budget_cb.addItems(STREAM_BUDGETS)
             self.budget_cb.setCurrentText(self.cfg.stream_budget)
             self.budget_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_pace.add("Stream Budget (MB)", "Caps streamed texture VRAM via --stream-budget.", self.budget_cb)
+            g_qual.add("Stream Budget (MB)", "Caps streamed texture VRAM.", self.budget_cb)
 
-            g_ctrl = group(gv, "Controls")
             self.prompts_cb = ComboBox()
             for lbl, val in PROMPT_STYLES:
                 self.prompts_cb.addItem(lbl, val)
             p_idx = next((i for i, (_, v) in enumerate(PROMPT_STYLES) if v == self.cfg.prompts), 0)
             self.prompts_cb.setCurrentIndex(p_idx)
             self.prompts_cb.currentIndexChanged.connect(self._on_setting_changed)
-            g_ctrl.add("Button Prompts", "In-game button icon style (LARP_PROMPTS).", self.prompts_cb)
+            g_qual.add("Button Prompts", "In-game controller / keyboard icon style.", self.prompts_cb)
+
+            self._sync_contextual_visibility()
             gv.addStretch(1)
             self.stack.addWidget(gfx_area)
 
@@ -1461,12 +1569,32 @@ def run_gui() -> int:
             self.update_btn.setEnabled(True)
             self.status_lbl.setText(f"Update failed: {err}")
 
-        def _sync_ultrawide_visibility(self) -> None:
+        def _sync_contextual_visibility(self) -> None:
             if hasattr(self, "uw_section") and hasattr(self, "res_cb"):
                 self.uw_section.setVisible(is_ultrawide_resolution(self.res_cb.currentText().strip()))
+            if not hasattr(self, "g_up"):
+                return
+            upscaler = str(self.up_cb.currentData() or "fsr").strip().lower()
+            fg_gen = str(self.fg_gen_cb.currentData() or "auto").lower()
+            allowed_modes = fg_mode_options(self.gpu_arch, fg_gen)
+            if allowed_modes != getattr(self, "_fg_modes", None):
+                cur_fg = self.fg_cb.currentText().strip().lower()
+                self.fg_cb.blockSignals(True)
+                self.fg_cb.clear()
+                self.fg_cb.addItems(allowed_modes)
+                self.fg_cb.setCurrentText(cur_fg if cur_fg in allowed_modes else ("off" if cur_fg == "off" else "2x"))
+                self.fg_cb.blockSignals(False)
+                self._fg_modes = allowed_modes
+            fg_mode = self.fg_cb.currentText().strip().lower()
+            fg_on = fg_mode != "off"
+            effective_gen = ("dlss" if upscaler == "dlss" else "fsr") if fg_gen == "auto" else fg_gen
+            self.g_up.set_row_visible(self.scale_row, upscaler != "off")
+            self.g_up.set_row_visible(self.fsr4_model_row, upscaler == "fsr" and bool(self._fsr4_options))
+            self.g_up.set_row_visible(self.fg_gen_row, True)
+            self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
 
         def _on_setting_changed(self, *_args: object) -> None:
-            self._sync_ultrawide_visibility()
+            self._sync_contextual_visibility()
             if not getattr(self, "_ready_for_autosave", False):
                 return
             self._sync_chips()
@@ -1616,9 +1744,9 @@ def run_gui() -> int:
             self.cfg.ultrawide_hud = str(self.uw_hud_cb.currentData() or "1")
             self.cfg.hud_placement = str(self.hud_place_cb.currentData() or "centered")
             self.cfg.hud_scale = self.hud_scale_cb.currentText().strip() or "100%"
-            self.cfg.upscaler = self.up_cb.currentText().strip()
+            self.cfg.upscaler = str(self.up_cb.currentData() or "fsr").strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
-            self.cfg.fsr4_int8 = self.fsr4_int8_cb.isChecked()
+            self.cfg.fsr4_model = str(self.fsr4_model_cb.currentData() or "") if self._fsr4_options else ""
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             gen_choice = str(self.fg_gen_cb.currentData() or "auto")
             if gen_choice == "auto":
