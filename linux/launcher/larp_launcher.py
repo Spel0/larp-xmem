@@ -122,8 +122,13 @@ def key_art_paths(game_exe: str) -> list[Path]:
     return [game_dir / "xbs_splash.png", game_dir / "xbs_logo_480.png"]
 
 
+def is_recommended_proton(name: str) -> bool:
+    low = name.lower()
+    return "cachyos" in low or "ge-proton" in low
+
+
 def detect_protons(current: str = "") -> list[tuple[str, str]]:
-    """Auto-detects Steam Proton and compatibilitytools.d installations."""
+    """Auto-detects Steam Proton and compatibilitytools.d installations, preferring CachyOS / GE-Proton."""
     home = Path.home()
     roots = [
         home / ".steam/root/compatibilitytools.d",
@@ -136,14 +141,17 @@ def detect_protons(current: str = "") -> list[tuple[str, str]]:
         home / ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common",
         home / "snap/steam/common/.local/share/Steam/steamapps/common",
     ]
-    found: list[tuple[str, str]] = [("Auto-detect (default)", "")]
     seen: set[Path] = set()
+    recommended: list[tuple[str, str]] = []
+    others: list[tuple[str, str]] = []
+    custom_entry: list[tuple[str, str]] = []
     if current:
         cp = Path(current).expanduser()
         if cp.is_dir():
             resolved = cp.resolve()
             seen.add(resolved)
-            found.append((f"{cp.name} (custom)", str(cp)))
+            lbl = f"{cp.name} (Recommended)" if is_recommended_proton(cp.name) else f"{cp.name} (custom)"
+            custom_entry.append((lbl, str(cp)))
     for root in roots:
         if not root.is_dir():
             continue
@@ -160,8 +168,12 @@ def detect_protons(current: str = "") -> list[tuple[str, str]]:
             if resolved in seen:
                 continue
             seen.add(resolved)
-            found.append((entry.name, str(entry)))
-    return found
+            if is_recommended_proton(entry.name):
+                recommended.append((f"{entry.name} (Recommended)", str(entry)))
+            else:
+                others.append((entry.name, str(entry)))
+    recommended.sort(key=lambda item: (0 if "cachyos" in item[0].lower() else 1, item[0].lower()))
+    return [("Auto-detect (default)", "")] + custom_entry + recommended + others
 
 
 def check_setup(larp_home: str) -> tuple[bool, list[str]]:
@@ -298,6 +310,7 @@ class LauncherConfig:
         # Proven Linux/RADV defaults (CPU affinity, async compute, and recomp
         # are already enabled automatically inside larp.exe).
         env.setdefault("LARP_RADV_TRANSFER_QUEUE", "1")
+        env.setdefault("LARP_WAIT_SPIN_US", "50")
         env.setdefault("WINEDEBUG", "-all")
         env.setdefault("VKD3D_DEBUG", "none")
         env.setdefault("VKD3D_SHADER_DEBUG", "none")
@@ -354,7 +367,11 @@ def run_selftest() -> int:
         env = loaded.to_env_dict()
         assert env["LARP_FSR_FG_VERSION"] == "3.1"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
+        assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["MANGOHUD"] == "1"
+    assert is_recommended_proton("proton-cachyos-10.0") is True
+    assert is_recommended_proton("GE-Proton10-32") is True
+    assert is_recommended_proton("Proton - Experimental") is False
     print("larp_launcher selftest: OK")
     return 0
 
@@ -1014,7 +1031,7 @@ def run_gui() -> int:
             proton_browse.clicked.connect(self._browse_proton)
             ph.addWidget(self.proton_cb)
             ph.addWidget(proton_browse)
-            p_paths.add("Proton Build", "Auto-detected from Steam & compatibilitytools.d, or pick a custom folder.", proton_wrap)
+            p_paths.add("Proton Build", "Proton-CachyOS or GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap)
 
             lv.addSpacing(8)
             lv.addWidget(label("ENVIRONMENT OVERRIDES", "group"))
@@ -1134,10 +1151,16 @@ def run_gui() -> int:
             self.proton_cb.clear()
             items = detect_protons(selected)
             sel_idx = 0
+            rec_idx = 0
             for i, (lbl, path) in enumerate(items):
                 self.proton_cb.addItem(lbl, path)
                 if selected and path and Path(path).expanduser() == Path(selected).expanduser():
                     sel_idx = i
+                elif not selected and rec_idx == 0 and path and "(Recommended)" in lbl:
+                    rec_idx = i
+            if not selected and rec_idx > 0:
+                sel_idx = rec_idx
+                self.cfg.proton_path = items[rec_idx][1]
             self.proton_cb.setCurrentIndex(sel_idx)
 
         def _browse_proton(self) -> None:
