@@ -14732,8 +14732,8 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 const BUFFERS: u32 = 2;
 
 /// The swap chain's back buffers: `LARP_SWAP_BUFFERS` (`2..=4`), Streamline's
-/// count when active, `3` by default on Wine when frame generation is
-/// active/asked (avoiding backbuffer acquisition stalls on Wayland/vkd3d), else `2`.
+/// count when active, `3` by default on Wine UMA hosts when frame generation is
+/// active/asked (avoiding backbuffer acquisition stalls), else `2`.
 fn buffers() -> u32 {
     if crate::slfg::ready() {
         return crate::slfg::buffers();
@@ -14749,6 +14749,7 @@ fn buffers() -> u32 {
         return n;
     }
     if on_wine()
+        && is_uma_if_ready()
         && (crate::dlssfg::generated_each() > 0
             || std::env::var("LARP_FRAME_GENERATION").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "off"))
     {
