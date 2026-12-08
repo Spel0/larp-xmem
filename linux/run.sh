@@ -387,6 +387,7 @@ EOF
 
 TAIL_PID=""
 cleanup() {
+  larp_inhibit_idle_stop
   if [[ -n "$TAIL_PID" ]]; then
     kill "$TAIL_PID" 2>/dev/null || true
     wait "$TAIL_PID" 2>/dev/null || true
@@ -411,6 +412,10 @@ if [[ "${LARP_MANGOHUD:-0}" == "1" ]] && command -v mangohud >/dev/null 2>&1; th
   LAUNCH_CMD+=(mangohud)
 fi
 LAUNCH_CMD+=(umu-run cmd /c "$BATCH_WIN")
+
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  larp_inhibit_idle_start || true
+fi
 
 set +e
 "${LAUNCH_CMD[@]}"
