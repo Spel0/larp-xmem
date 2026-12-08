@@ -82,26 +82,42 @@ fn flag_opt_in(value: Option<&std::ffi::OsStr>) -> bool {
         })
 }
 
+#[inline]
+fn opt_heap_scatter_for(on_wine: bool, value: Option<&std::ffi::OsStr>) -> bool {
+    on_wine && flag_opt_in(value)
+}
+
 /// The fed heap's copies as one compute scatter (`crate::heapscatter`)
 /// instead of a `CopyBufferRegion` call each. Opt-in (`LARP_OPT_HEAP_SCATTER=1`,
-/// default off); promote to default ON after hardware soak across Windows
-/// NVIDIA/AMD and Linux/Proton, or remove if superseded.
+/// default off) and gated to Wine/Proton (`on_wine()`) because paired Windows
+/// NVIDIA A/B showed a graphics-queue wait regression (`-15%` FPS), whereas
+/// vkd3d-proton avoids ~9k `vkCmdCopyBuffer` calls per frame.
 #[inline]
 pub(crate) fn opt_heap_scatter() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = flag_opt_in(std::env::var_os("LARP_OPT_HEAP_SCATTER").as_deref());
-        tracing::info!(
-            on,
-            "perf: fed heap copies as one compute scatter (LARP_OPT_HEAP_SCATTER, opt-in)"
-        );
+        let wine = crate::host::on_wine();
+        let env_val = std::env::var_os("LARP_OPT_HEAP_SCATTER");
+        let asked = flag_opt_in(env_val.as_deref());
+        let on = opt_heap_scatter_for(wine, env_val.as_deref());
+        if !wine && asked {
+            tracing::info!(
+                on,
+                "perf: LARP_OPT_HEAP_SCATTER ignored on native Windows (gated to Wine/Proton via on_wine())"
+            );
+        } else {
+            tracing::info!(
+                on,
+                "perf: fed heap copies as one compute scatter (LARP_OPT_HEAP_SCATTER, Wine/Proton opt-in)"
+            );
+        }
         on
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{flag_on, flag_opt_in};
+    use super::{flag_on, flag_opt_in, opt_heap_scatter_for};
     use std::ffi::OsStr;
 
     #[test]
@@ -137,5 +153,17 @@ mod tests {
                 "{v:?} should enable opt-in flag"
             );
         }
+    }
+
+    #[test]
+    fn opt_heap_scatter_is_gated_to_wine() {
+        assert!(!opt_heap_scatter_for(false, None));
+        assert!(!opt_heap_scatter_for(false, Some(OsStr::new("1"))));
+        assert!(!opt_heap_scatter_for(false, Some(OsStr::new("on"))));
+        assert!(!opt_heap_scatter_for(true, None));
+        assert!(!opt_heap_scatter_for(true, Some(OsStr::new("0"))));
+        assert!(!opt_heap_scatter_for(true, Some(OsStr::new("off"))));
+        assert!(opt_heap_scatter_for(true, Some(OsStr::new("1"))));
+        assert!(opt_heap_scatter_for(true, Some(OsStr::new("true"))));
     }
 }

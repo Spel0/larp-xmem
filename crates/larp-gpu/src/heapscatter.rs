@@ -28,7 +28,7 @@
 //! run, before the first send: if the pipeline cannot be made or a batch
 //! overflows 32-bit scatter offsets, the copy queue handles the batch.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -294,6 +294,17 @@ fn plan(n: usize, get: impl Fn(usize) -> (usize, u64, u64, u64)) -> Option<Plan>
     Some(plan)
 }
 
+/// Maximum in-flight scatter command lists / upload tables retained in `KEPT`.
+/// If all entries remain busy on the host submission or scatter timeline,
+/// `take_list()` signals saturation so `send()` falls back to the copy queue
+/// rather than retaining unbounded upload buffers.
+const MAX_KEPT_LISTS: usize = 8;
+
+/// Host queues that can execute commands reading the fed heap:
+/// `crate::queues::GRAPHICS` (`0`) and `crate::queues::COMPUTE` (`1`, async compute).
+/// The copy queue only feeds uploads and never executes consumers of the fed heap.
+const HOST_QUEUES: usize = 2;
+
 /// A list of the scatter's, the submission it went ahead of, the scatter fence
 /// value signalled behind its execution, the lease of the allocator it was
 /// recorded from, and its table's upload buffer (mapped; its bytes). Used again
@@ -306,11 +317,72 @@ struct Kept {
     table: Option<(ID3D12Resource, *mut u8, u64)>,
 }
 
+impl Kept {
+    #[inline]
+    fn table_bytes(&self) -> usize {
+        self.table.as_ref().map_or(0, |&(_, _, size)| size as usize)
+    }
+}
+
 // SAFETY: D3D12 objects (free-threaded); the table's mapping is written only
-// by the thread that took the list out of `KEPT`, under the submission lock.
+// by the thread that took the list out of `KEPT`, under `SEND_LOCK`.
 unsafe impl Send for Kept {}
 
-static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+struct KeptPool<T> {
+    entries: Vec<T>,
+    peak_count: usize,
+    peak_table_bytes: usize,
+}
+
+impl<T> KeptPool<T> {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            peak_count: 0,
+            peak_table_bytes: 0,
+        }
+    }
+
+    fn take_ready(&mut self, mut is_ready: impl FnMut(&T) -> bool) -> Option<T> {
+        self.entries
+            .iter()
+            .position(|entry| is_ready(entry))
+            .map(|i| self.entries.swap_remove(i))
+    }
+
+    #[inline]
+    fn can_allocate(&self) -> bool {
+        self.entries.len() < MAX_KEPT_LISTS
+    }
+
+    fn push(&mut self, entry: T, table_bytes_of: impl Fn(&T) -> usize) -> (usize, usize) {
+        self.entries.push(entry);
+        let retained_bytes: usize = self.entries.iter().map(&table_bytes_of).sum();
+        self.peak_count = self.peak_count.max(self.entries.len());
+        self.peak_table_bytes = self.peak_table_bytes.max(retained_bytes);
+        (self.peak_count, self.peak_table_bytes)
+    }
+}
+
+static KEPT: Mutex<KeptPool<Kept>> = Mutex::new(KeptPool::new());
+static KEPT_PEAK_COUNT: AtomicUsize = AtomicUsize::new(0);
+static KEPT_PEAK_TABLE_BYTES: AtomicUsize = AtomicUsize::new(0);
+static KEPT_CAP_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// High-water retained `(list_count, upload_table_bytes)` observed in `KEPT`.
+#[allow(dead_code)]
+pub(crate) fn kept_high_water() -> (usize, usize) {
+    (
+        KEPT_PEAK_COUNT.load(Ordering::Relaxed),
+        KEPT_PEAK_TABLE_BYTES.load(Ordering::Relaxed),
+    )
+}
+
+enum TakeList {
+    Ready(Kept),
+    PoolFull,
+    Failed,
+}
 
 /// Returns whether a kept scatter entry's command list and upload table are
 /// idle on both the host submission timeline (`finished_sub`) and the scatter
@@ -326,15 +398,16 @@ fn kept_ready(
 }
 
 /// A kept list whose submission and scatter fence have both finished, or a new
-/// one; open.
-fn take_list(scatter: &Scatter) -> Option<Kept> {
+/// one (bounded by `MAX_KEPT_LISTS`); open.
+fn take_list(scatter: &Scatter) -> TakeList {
     let finished = crate::host::submissions().1;
     // SAFETY: plain query on a live D3D12 fence.
     let scatter_done = unsafe { scatter.fence.GetCompletedValue() };
     let mut dropped = Vec::new();
-    let found = {
+    let (found, can_alloc) = {
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         for k in kept
+            .entries
             .iter_mut()
             .filter(|k| kept_ready(k.number, k.scatter_fence, finished, scatter_done))
         {
@@ -342,20 +415,27 @@ fn take_list(scatter: &Scatter) -> Option<Kept> {
                 dropped.push(lease);
             }
         }
-        kept.iter()
-            .position(|k| kept_ready(k.number, k.scatter_fence, finished, scatter_done))
-            .map(|i| kept.swap_remove(i))
+        let found = kept.take_ready(|k| kept_ready(k.number, k.scatter_fence, finished, scatter_done));
+        let can_alloc = found.is_some() || kept.can_allocate();
+        (found, can_alloc)
     };
     // (The leases' allocator resets outside the lock.)
     drop(dropped);
+    if !can_alloc {
+        return TakeList::PoolFull;
+    }
     let mut kept = match found {
         Some(k) => k,
         None => {
-            let device = &host()?.device;
+            let Some(host_ref) = host() else {
+                return TakeList::Failed;
+            };
             crate::made::at("list", 0);
-            let list = crate::allocators::closed_list(crate::allocators::DIRECT, device)
+            let Ok(list) = crate::allocators::closed_list(crate::allocators::DIRECT, &host_ref.device)
                 .inspect_err(|e| tracing::warn!(error = %e, "the fed heap's scatter: no list"))
-                .ok()?;
+            else {
+                return TakeList::Failed;
+            };
             Kept {
                 number: 0,
                 scatter_fence: 0,
@@ -370,20 +450,22 @@ fn take_list(scatter: &Scatter) -> Option<Kept> {
     }) {
         Ok(lease) => {
             kept.lease = Some(lease);
-            Some(kept)
+            TakeList::Ready(kept)
         }
         Err(e) => {
             tracing::warn!(error = %e, "the fed heap's scatter: no list");
-            None
+            TakeList::Failed
         }
     }
 }
 
-/// The scatter's fence: the last value signalled monotonically after each
-/// scatter execution, and per host queue the value it was told to wait for
-/// last, or found reached.
+/// The scatter's fence: `SEND_LOCK` serializes `send()` execution and fence
+/// reservations (`NEXT_FENCE`), `SENT` publishes the latest completed signal,
+/// and `WAITED` tracks the highest scatter fence waited on per host queue.
+static SEND_LOCK: Mutex<()> = Mutex::new(());
+static NEXT_FENCE: AtomicU64 = AtomicU64::new(1);
 static SENT: AtomicU64 = AtomicU64::new(0);
-static WAITED: Mutex<[u64; 2]> = Mutex::new([0; 2]);
+static WAITED: Mutex<[u64; HOST_QUEUES]> = Mutex::new([0; HOST_QUEUES]);
 static OVERFLOW_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Since the last line: sends, copies given, entries, runs, dispatches,
@@ -423,8 +505,19 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
     if plan.entries.is_empty() {
         return true;
     }
-    let Some(mut kept) = take_list(scatter) else {
-        fail(format_args!("no list for the fed heap's scatter"));
+    let _send_guard = SEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = match take_list(scatter) {
+        TakeList::Ready(k) => k,
+        TakeList::PoolFull => {
+            if !KEPT_CAP_WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    limit = MAX_KEPT_LISTS,
+                    "the fed heap's scatter reached MAX_KEPT_LISTS in flight; falling back to the copy queue"
+                );
+            }
+            return false;
+        }
+        TakeList::Failed => fail(format_args!("no list for the fed heap's scatter")),
     };
     let bytes = (plan.entries.len() * 16) as u64;
     if kept.table.as_ref().is_none_or(|&(_, _, size)| size < bytes) {
@@ -448,7 +541,7 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
         std::ptr::copy_nonoverlapping(plan.entries.as_ptr().cast::<u8>(), *data, bytes as usize)
     };
     let list = &kept.list;
-    let signal_value = SENT.load(Ordering::Acquire) + 1;
+    let signal_value = NEXT_FENCE.fetch_add(1, Ordering::AcqRel);
     let mut moved = 0u64;
     // SAFETY: the list is open on this thread's allocator; the table, the
     // sources and the heap live until `number` and `signal_value` have finished.
@@ -486,7 +579,12 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
     if let Some(lease) = &kept.lease {
         lease.closed();
     }
-    KEPT.lock().unwrap_or_else(|e| e.into_inner()).push(kept);
+    let (peak_count, peak_bytes) = KEPT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(kept, Kept::table_bytes);
+    KEPT_PEAK_COUNT.fetch_max(peak_count, Ordering::Relaxed);
+    KEPT_PEAK_TABLE_BYTES.fetch_max(peak_bytes, Ordering::Relaxed);
     for (i, v) in [
         1,
         queued.len() as u64,
@@ -552,6 +650,10 @@ unsafe fn record(
 /// signalled in [`send`] unless this queue waited for as much before or the
 /// fence has already reached it.
 pub(crate) fn behind(queue: &ID3D12CommandQueue, index: usize) {
+    assert!(
+        index < HOST_QUEUES,
+        "heapscatter::behind queue index {index} out of range for {HOST_QUEUES} host queues"
+    );
     let value = SENT.load(Ordering::Acquire);
     if value == 0 {
         return;
@@ -932,5 +1034,68 @@ mod tests {
         assert!(plan(1, |_| (1, 0, u64::from(u32::MAX) - 2, 8)).is_none());
         assert!(plan(1, |_| (1, 1 << 32, 0, 8)).is_none());
         assert!(plan(1, |_| (1, u64::from(u32::MAX) - 2, 0, 8)).is_none());
+    }
+
+    #[test]
+    fn kept_pool_enforces_count_bound_and_tracks_high_water_bytes() {
+        #[derive(Clone)]
+        struct FakeKept {
+            number: u64,
+            fence: u64,
+            table_bytes: usize,
+        }
+
+        let mut pool: KeptPool<FakeKept> = KeptPool::new();
+        let mut finished_sub = 0u64;
+        let mut completed_fence = 0u64;
+        let mut next_fence = 1u64;
+        let mut rejected = 0usize;
+
+        // Hold both completion fences back and send more batches than MAX_KEPT_LISTS.
+        for batch in 1..=(MAX_KEPT_LISTS + 5) {
+            let table_bytes = (64usize << 10) << ((batch - 1) % 3);
+            if let Some(mut reused) =
+                pool.take_ready(|k| kept_ready(k.number, k.fence, finished_sub, completed_fence))
+            {
+                reused.number = batch as u64;
+                reused.fence = next_fence;
+                reused.table_bytes = reused.table_bytes.max(table_bytes);
+                next_fence += 1;
+                pool.push(reused, |k| k.table_bytes);
+            } else if pool.can_allocate() {
+                pool.push(
+                    FakeKept {
+                        number: batch as u64,
+                        fence: next_fence,
+                        table_bytes,
+                    },
+                    |k| k.table_bytes,
+                );
+                next_fence += 1;
+            } else {
+                rejected += 1;
+            }
+        }
+
+        assert_eq!(rejected, 5, "batches beyond MAX_KEPT_LISTS must fall back when fences stay held");
+        assert_eq!(pool.entries.len(), MAX_KEPT_LISTS);
+        assert_eq!(pool.peak_count, MAX_KEPT_LISTS);
+        let expected_peak_bytes: usize = pool.entries.iter().map(|k| k.table_bytes).sum();
+        assert_eq!(pool.peak_table_bytes, expected_peak_bytes);
+
+        // Advance both timelines so entries become reusable without allocating beyond MAX_KEPT_LISTS.
+        finished_sub = MAX_KEPT_LISTS as u64;
+        completed_fence = next_fence;
+        for batch in 1..=4 {
+            let mut reused = pool
+                .take_ready(|k| kept_ready(k.number, k.fence, finished_sub, completed_fence))
+                .expect("completed entry must be reused");
+            reused.number = finished_sub + batch as u64;
+            reused.fence = next_fence;
+            next_fence += 1;
+            pool.push(reused, |k| k.table_bytes);
+        }
+        assert_eq!(pool.entries.len(), MAX_KEPT_LISTS);
+        assert_eq!(pool.peak_count, MAX_KEPT_LISTS);
     }
 }
