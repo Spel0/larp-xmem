@@ -67,6 +67,15 @@ HDR_MODES = [
     ("On (HDR10)", "on"),
     ("Off (SDR)", "off"),
 ]
+ULTRAWIDE_HUD_MODES = [
+    ("On (Recommended)", "1"),
+    ("Off (16:9 Box)", "0"),
+]
+HUD_PLACEMENTS = [
+    ("Centered", "centered"),
+    ("Screen Edges", "screen edges"),
+]
+HUD_SCALES = ["50%", "75%", "100%", "125%", "150%"]
 
 ACCENT = "#ff5c8a"
 ACCENT2 = "#ffa14d"
@@ -134,6 +143,18 @@ def key_art_paths(game_exe: str) -> list[Path]:
         return []
     game_dir = Path(game_exe).expanduser().parent
     return [game_dir / "xbs_splash.png", game_dir / "xbs_logo_480.png"]
+
+
+def is_ultrawide_resolution(res: str) -> bool:
+    """Returns True when a WxH resolution string is wider than 16:9 (e.g. 3440x1440, 5120x1440)."""
+    parts = res.lower().strip().split("x")
+    if len(parts) != 2:
+        return False
+    try:
+        w, h = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    return w > 0 and h > 0 and w * 9 > h * 16
 
 
 def is_recommended_proton(name: str) -> bool:
@@ -213,6 +234,9 @@ class LauncherConfig:
     resolution: str = ""
     display_mode: str = "borderless"
     hdr: str = "auto"
+    ultrawide_hud: str = "1"
+    hud_placement: str = "centered"
+    hud_scale: str = "100%"
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
     frame_gen: str = "2x"
@@ -280,6 +304,10 @@ class LauncherConfig:
         cfg.resolution = raw.pop("LARP_RESOLUTION", cfg.resolution)
         cfg.display_mode = raw.pop("LARP_DISPLAY_MODE", "") or "borderless"
         cfg.hdr = raw.pop("LARP_HDR", "") or "auto"
+        uw_raw = raw.pop("LARP_EXPERIMENTAL_VIRTUAL_HUD", "").strip().lower()
+        cfg.ultrawide_hud = "0" if uw_raw in ("0", "off", "false", "no") else "1"
+        cfg.hud_placement = raw.pop("LARP_HUD_PLACEMENT", "") or "centered"
+        cfg.hud_scale = raw.pop("LARP_HUD_SCALE", "") or "100%"
         cfg.upscaler = raw.pop("LARP_UPSCALER", cfg.upscaler)
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
@@ -308,6 +336,14 @@ class LauncherConfig:
         env["LARP_RESOLUTION"] = self.resolution or "1920x1080"
         env["LARP_DISPLAY_MODE"] = self.display_mode or "borderless"
         env["LARP_HDR"] = self.hdr or "auto"
+        if is_ultrawide_resolution(env["LARP_RESOLUTION"]):
+            env["LARP_EXPERIMENTAL_VIRTUAL_HUD"] = "0" if self.ultrawide_hud == "0" else "1"
+            env["LARP_HUD_PLACEMENT"] = self.hud_placement or "centered"
+            env["LARP_HUD_SCALE"] = self.hud_scale or "100%"
+        else:
+            env.pop("LARP_EXPERIMENTAL_VIRTUAL_HUD", None)
+            env.pop("LARP_HUD_PLACEMENT", None)
+            env.pop("LARP_HUD_SCALE", None)
         env["LARP_UPSCALER"] = self.upscaler
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
         env["LARP_FRAME_GENERATION"] = self.frame_gen
@@ -431,6 +467,9 @@ def run_selftest() -> int:
             resolution="3440x1440",
             display_mode="fullscreen",
             hdr="on",
+            ultrawide_hud="1",
+            hud_placement="screen edges",
+            hud_scale="75%",
             frame_rate="60",
             stream_budget="6144",
             texture_detail="1 level down",
@@ -446,6 +485,9 @@ def run_selftest() -> int:
         assert loaded.resolution == "3440x1440"
         assert loaded.display_mode == "fullscreen"
         assert loaded.hdr == "on"
+        assert loaded.ultrawide_hud == "1"
+        assert loaded.hud_placement == "screen edges"
+        assert loaded.hud_scale == "75%"
         assert loaded.frame_rate == "60"
         assert loaded.stream_budget == "6144"
         assert loaded.texture_detail == "1 level down"
@@ -458,6 +500,9 @@ def run_selftest() -> int:
         env = loaded.to_env_dict()
         assert env["LARP_DISPLAY_MODE"] == "fullscreen"
         assert env["LARP_HDR"] == "on"
+        assert env["LARP_EXPERIMENTAL_VIRTUAL_HUD"] == "1"
+        assert env["LARP_HUD_PLACEMENT"] == "screen edges"
+        assert env["LARP_HUD_SCALE"] == "75%"
         assert env["LARP_FSR_FG_VERSION"] == "3.1"
         assert env["LARP_MANGOHUD"] == "1"
         assert env["LARP_GAMEMODE"] == "1"
@@ -466,6 +511,15 @@ def run_selftest() -> int:
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
         assert env["MANGOHUD"] == "1"
+        loaded.resolution = "1920x1080"
+        env16 = loaded.to_env_dict()
+        assert "LARP_EXPERIMENTAL_VIRTUAL_HUD" not in env16
+        assert "LARP_HUD_PLACEMENT" not in env16
+        assert "LARP_HUD_SCALE" not in env16
+    assert is_ultrawide_resolution("3440x1440") is True
+    assert is_ultrawide_resolution("5120x1440") is True
+    assert is_ultrawide_resolution("2560x1440") is False
+    assert is_ultrawide_resolution("1920x1080") is False
     assert is_recommended_proton("proton-cachyos-10.0") is False
     assert is_recommended_proton("GE-Proton10-32") is True
     assert is_recommended_proton("Proton - Experimental") is False
@@ -1110,6 +1164,39 @@ def run_gui() -> int:
             self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
             g_disp.add("FSR FG Version", "Pin FSR frame generation version (LARP_FSR_FG_VERSION); use 3.1 if 4.0 misbehaves.", self.fsr_fg_ver_cb)
 
+            # Ultrawide HUD section — shown only when an ultrawide resolution (> 16:9) is selected
+            self.uw_section = QWidget()
+            uw_v = QVBoxLayout(self.uw_section)
+            uw_v.setContentsMargins(0, 0, 0, 0)
+            uw_v.setSpacing(6)
+            g_uw = group(uw_v, "Ultrawide HUD")
+            self.uw_hud_cb = ComboBox()
+            for lbl, val in ULTRAWIDE_HUD_MODES:
+                self.uw_hud_cb.addItem(lbl, val)
+            uw_idx = next((i for i, (_, v) in enumerate(ULTRAWIDE_HUD_MODES) if v == self.cfg.ultrawide_hud), 0)
+            self.uw_hud_cb.setCurrentIndex(uw_idx)
+            self.uw_hud_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_uw.add("Ultrawide HUD", "Full ultrawide HUD, pause menu, map, and world markers while keeping loading screens 16:9.", self.uw_hud_cb)
+
+            self.hud_place_cb = ComboBox()
+            for lbl, val in HUD_PLACEMENTS:
+                self.hud_place_cb.addItem(lbl, val)
+            hp_idx = next((i for i, (_, v) in enumerate(HUD_PLACEMENTS) if v == self.cfg.hud_placement), 0)
+            self.hud_place_cb.setCurrentIndex(hp_idx)
+            self.hud_place_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_uw.add("HUD Placement", "Push HUD elements to the screen edges or keep them centered (LARP_HUD_PLACEMENT).", self.hud_place_cb)
+
+            self.hud_scale_cb = ComboBox()
+            self.hud_scale_cb.addItems(HUD_SCALES)
+            if self.cfg.hud_scale in HUD_SCALES:
+                self.hud_scale_cb.setCurrentText(self.cfg.hud_scale)
+            else:
+                self.hud_scale_cb.setCurrentText("100%")
+            self.hud_scale_cb.currentTextChanged.connect(self._on_setting_changed)
+            g_uw.add("HUD Scale", "Scale HUD size on ultrawide displays (LARP_HUD_SCALE).", self.hud_scale_cb)
+            gv.addWidget(self.uw_section)
+            self._sync_ultrawide_visibility()
+
             g_pace = group(gv, "Frame Pacing & VRAM Control")
             self.cap_cb = ComboBox()
             for lbl, val in FRAME_CAPS:
@@ -1348,7 +1435,12 @@ def run_gui() -> int:
             self.update_btn.setEnabled(True)
             self.status_lbl.setText(f"Update failed: {err}")
 
+        def _sync_ultrawide_visibility(self) -> None:
+            if hasattr(self, "uw_section") and hasattr(self, "res_cb"):
+                self.uw_section.setVisible(is_ultrawide_resolution(self.res_cb.currentText().strip()))
+
         def _on_setting_changed(self, *_args: object) -> None:
+            self._sync_ultrawide_visibility()
             if not getattr(self, "_ready_for_autosave", False):
                 return
             self._sync_chips()
@@ -1495,6 +1587,9 @@ def run_gui() -> int:
             self.cfg.resolution = self.res_cb.currentText().strip()
             self.cfg.display_mode = str(self.mode_cb.currentData() or "borderless")
             self.cfg.hdr = str(self.hdr_cb.currentData() or "auto")
+            self.cfg.ultrawide_hud = str(self.uw_hud_cb.currentData() or "1")
+            self.cfg.hud_placement = str(self.hud_place_cb.currentData() or "centered")
+            self.cfg.hud_scale = self.hud_scale_cb.currentText().strip() or "100%"
             self.cfg.upscaler = self.up_cb.currentText().strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
