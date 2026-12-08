@@ -95,10 +95,11 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 3;
+const PAGE_COUNT: usize = 4;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
-const TAB_UNTESTED: usize = 2;
+const TAB_DLC: usize = 2;
+const TAB_UNTESTED: usize = 3;
 
 /// Look sensitivity multiplier presets offered in `F10 -> Controls`.
 const SENS_STEPS: &[f32] = &[
@@ -254,10 +255,12 @@ pub(super) fn switch_style(s: &mut State) {
     set_value(s, "style", Some(if to { "classic" } else { "new" }));
 }
 
-/// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
+/// The options of a settings page (`TAB_PICTURE`, `TAB_DLC` or
+/// `TAB_UNTESTED`), by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
+        TAB_DLC => Page::Dlc,
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
     };
@@ -1004,6 +1007,7 @@ fn title_row(page: usize) -> Row {
     let page_names = [
         larp_core::i18n::text("menu.page.picture"),
         larp_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
+        larp_core::i18n::lookup("menu.page.dlc").unwrap_or("DLC"),
         larp_core::i18n::text("menu.page.untested"),
     ];
     let tabs_width: u16 = page_names
@@ -1252,6 +1256,7 @@ fn show_classic(s: &State) {
     rows.push(title_row(page));
     let about_page = match page {
         TAB_PICTURE => larp_core::i18n::text("menu.page_about.picture"),
+        TAB_DLC => "Offline add-on allowlist; restart before loading a DLC save.",
         _ => larp_core::i18n::text("menu.page_about.untested"),
     };
     rows.push(row(
@@ -1392,6 +1397,74 @@ fn show_classic(s: &State) {
         columns: COLUMNS,
         rows,
     });
+}
+
+#[cfg(test)]
+mod dlc_tests {
+    use super::*;
+
+    fn state_with_all_options() -> State {
+        let opts = larp_game::settings::SETTINGS
+            .iter()
+            .map(|def| super::super::Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            })
+            .collect();
+        State {
+            path: std::env::temp_dir().join(format!("larp-dlc-menu-test-{}.ini", std::process::id())),
+            file: file::File::parse(""),
+            opts,
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        }
+    }
+
+    #[test]
+    fn the_dlc_page_lists_both_named_add_ons_and_they_fit() {
+        let s = state_with_all_options();
+        let dlc = on_page(&s, TAB_DLC);
+        let keys: Vec<&str> = dlc.iter().map(|&o| s.opts[o].def.key).collect();
+        assert_eq!(keys, ["ultimate_edition", "vice_city_pack"]);
+        for &o in &dlc {
+            let opt = &s.opts[o];
+            assert_eq!(opt.def.choices.len(), 2);
+            assert_eq!((opt.def.choices[0].value, opt.def.choices[1].value), (0.0, 1.0));
+            let lines = wrap(setting_about(opt.def), usize::from(COLUMNS - 2));
+            assert!(lines.len() <= ABOUT_ROWS, "{}: about takes {} lines", opt.def.key, lines.len());
+            let editing = format!("< {} >", opt.text(Some(1)));
+            assert!(
+                VALUE_AT as usize + editing.len() < WHEN_AT as usize,
+                "{}: {editing:?} runs into the timing",
+                opt.def.key
+            );
+        }
+        // Neither add-on leaks onto the other settings pages.
+        for page in [TAB_PICTURE, TAB_UNTESTED] {
+            assert!(
+                on_page(&s, page)
+                    .into_iter()
+                    .filter(|&o| !special(o))
+                    .all(|o| s.opts[o].def.page != Page::Dlc)
+            );
+        }
+    }
+
+    #[test]
+    fn the_four_tabs_fit_the_title_row() {
+        for page in 0..PAGE_COUNT {
+            for span in &title_row(page).spans {
+                let end = span.column + larp_core::i18n::display_width(&span.text) as u16;
+                assert!(end <= COLUMNS, "{:?} on page {page} overflows COLUMNS ({end} > {COLUMNS})", span.text);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

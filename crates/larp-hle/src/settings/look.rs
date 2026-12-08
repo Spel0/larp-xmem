@@ -220,6 +220,21 @@ fn tabs(s: &State) -> Vec<Tab> {
         .map(Item::Opt)
         .collect();
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
+    // The DLC allowlist's own tab: the two named add-ons, whatever the
+    // layout above names.
+    let dlc: Vec<Item> = s
+        .opts
+        .iter()
+        .enumerate()
+        .filter(|(_, opt)| opt.def.page == Page::Dlc)
+        .map(|(o, _)| Item::Opt(o))
+        .collect();
+    if !dlc.is_empty() {
+        tabs.push(Tab {
+            name: "look.tab.dlc",
+            sections: vec![Section { title: "look.section.dlc", items: dlc }],
+        });
+    }
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {

@@ -57,6 +57,12 @@ pub enum Target {
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// The Ultimate Edition Upgrade in the offline Xbox Store allowlist
+    /// (`larp_hle::modules::xstore`): 0 off, 1 on.
+    DlcUltimateEdition,
+    /// The Vice City Pack in the offline Xbox Store allowlist
+    /// (`larp_hle::modules::xstore`): 0 off, 1 on.
+    DlcViceCityPack,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -86,6 +92,9 @@ impl Target {
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            // `default` follows the launcher's allowlist
+            // (`LARP_OWNED_DURABLES`).
+            Target::DlcUltimateEdition | Target::DlcViceCityPack => Some("launcher"),
         }
     }
 
@@ -106,6 +115,8 @@ impl Target {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::DlcUltimateEdition
+            | Target::DlcViceCityPack
             | Target::Language => false,
         }
     }
@@ -154,6 +165,9 @@ pub enum Page {
     /// Fields whose effect was read in the title's code, and the layer's
     /// own option.
     Picture,
+    /// Offline durable add-on allowlist: the two named DLC entries of the
+    /// F10 menu.
+    Dlc,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
 }
@@ -459,6 +473,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "ultimate_edition",
+        page: Page::Dlc,
+        label: "Ultimate Edition Upgrade",
+        about: "Offline allowlist entry (not a real entitlement) for Store ID 9PN4LLBR8RCH; applies at the next start.",
+        target: Target::DlcUltimateEdition,
+        choices: SWITCH,
+        when: When::Start("the title asks for durable licences once, when its content starts"),
+        env: None,
+    },
+    Setting {
+        key: "vice_city_pack",
+        page: Page::Dlc,
+        label: "Vice City Pack",
+        about: "Offline allowlist entry (not a real entitlement) for Store ID 9PLVSSH8849X; applies at the next start.",
+        target: Target::DlcViceCityPack,
+        choices: SWITCH,
+        when: When::Start("the title asks for durable licences once, when its content starts"),
+        env: None,
     },
     Setting {
         key: "scaling_mode",
