@@ -17969,7 +17969,8 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 } else if xefg_live {
-                    crate::xefg::before_present(crate::reflex::presenting(), [width, height]);
+                    let hudless = (!over.is_empty()).then_some((texture, [own.0, own.1]));
+                    crate::xefg::before_present(crate::reflex::presenting(), [width, height], hudless);
                 }
                 presented(p.swap_chain.Present(0, present_flags()));
                 if streamline {
