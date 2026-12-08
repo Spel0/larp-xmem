@@ -1937,6 +1937,18 @@ struct Loading {
     sent: bool,
 }
 
+/// Count of loaded handles whose initial upload has not yet been marked sent.
+/// When 0 (99.9% of frames), `sent_batch()` skips `MIPS.lock()` completely.
+static LOADED_UNSENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        if !self.sent {
+            LOADED_UNSENT.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 /// A loaded handle's upload memory, kept until its upload is on the queue.
 struct Unsent {
     /// Keeps the memory mapped.
@@ -1970,6 +1982,12 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     let key = crate::resource::placed_desc_key(&l.desc);
     let shape = crate::texevents::handle_shape(&key, 0);
     let hosted = shape.as_deref().and_then(Hosted::for_loaded);
+    // Pre-create the D3D12 placed texture here on the background placement
+    // thread (no `MIPS` lock held) so `mips_send` on the GPU submit thread
+    // never stalls 15-35 ms on `CreatePlacedResource` / `CreateHeap`.
+    if let Some(h) = &hosted {
+        let _ = h.texture(crate::texevents::Maker::Thread);
+    }
     let texture = l.texture;
     let bytes: &[u8] = if l.memory == 0 || l.size == 0 {
         &[]
@@ -2002,7 +2020,10 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         next_change: 0,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
-        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false })),
+        loaded: {
+            LOADED_UNSENT.fetch_add(1, std::sync::atomic::Ordering::Release);
+            Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false }))
+        },
     };
     let mut ops = Vec::new();
     match (&shape, &hosted) {
@@ -2293,13 +2314,22 @@ thread_local! {
 /// (`Host::mips_send`, after its list is on the graphics queue): a loaded
 /// handle's levels are read on the card from here on ([`level_image`]),
 /// and its upload memory goes.
-pub(crate) fn sent(handle: u64) {
+/// Batched version of [`sent`]: skips `MIPS.lock()` completely when no loaded
+/// handle has an unsent upload, and otherwise locks once for all `shows`.
+pub(crate) fn sent_batch(shows: &[(u64, Arc<Hosted>)]) {
+    if LOADED_UNSENT.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return;
+    }
     with_mips(|m| {
-        if let Ok(r) = record(m, handle)
-            && let Some(l) = r.loaded.as_mut()
-        {
-            l.unsent = None;
-            l.sent = true;
+        for &(handle, _) in shows {
+            if let Ok(r) = record(m, handle)
+                && let Some(l) = r.loaded.as_mut()
+                && !l.sent
+            {
+                l.unsent = None;
+                l.sent = true;
+                LOADED_UNSENT.fetch_sub(1, std::sync::atomic::Ordering::Release);
+            }
         }
     });
 }
