@@ -126,11 +126,21 @@ larp_find_fsr4_proton() {
   local system="${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
   local name minor
   while IFS=$'\t' read -r _rank name cand; do
-    # GE-Proton 11 before 11-16 crashes RADV once host ray tracing starts
-    # (11-3 seen): not picked by itself (PROTONPATH can still name one).
-    if [[ "$name" =~ ^GE-Proton11-([0-9]+)$ ]]; then
+    # GE-Proton 11 before 11-16 (and old proton-cachyos 11.0 before 20261120) crash
+    # RADV once host ray tracing starts: check both folder name and the `version` file
+    # so renamed folders like "Proton-GE Latest" or "Proton-CachyOS Latest" are caught.
+    local ver_text="$name"
+    if [[ -f "$cand/version" ]]; then
+      ver_text="$ver_text $(<"$cand/version")"
+    fi
+    if [[ "$ver_text" =~ GE-Proton11-([0-9]+) ]]; then
       minor="${BASH_REMATCH[1]}"
       if ((10#$minor < 16)); then
+        continue
+      fi
+    fi
+    if [[ "$ver_text" =~ cachyos-11\.0-([0-9]{8})(-|$) ]]; then
+      if ((10#${BASH_REMATCH[1]} < 20261120)); then
         continue
       fi
     fi
