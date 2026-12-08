@@ -1628,9 +1628,10 @@ def run_gui() -> int:
                 return
             self._collect_cfg().save(CONFIG_PATH)
             launcher_exe, start_dir = self._steam_launcher_target()
+            launch_opts = "--play" if os.environ.get("APPIMAGE") else ""
             try:
                 appid, app_name, updated = steam_shortcut.add_to_steam(
-                    Path(exe_str), launcher_exe, start_dir
+                    Path(exe_str), launcher_exe, start_dir, launch_options=launch_opts
                 )
             except Exception as e:
                 QMessageBox.warning(self, "Add to Steam", f"Could not add Steam shortcut:\n{e}")
