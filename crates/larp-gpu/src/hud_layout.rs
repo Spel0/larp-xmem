@@ -42,7 +42,9 @@ pub fn set_state_probe(probe: fn() -> HudState) {
 
 pub fn note_movie() {
     if PROBE.get().is_some() {
-        MOVIE_UNTIL.fetch_max(crate::queue::presented().saturating_add(4), Ordering::Relaxed);
+        // Hold Video state for 12 present frames (~100 ms at 120 FPS = 3 Bink frames at 30 FPS)
+        // so minor decode jitter never flickers the opening/loading video between 16:9 and ultrawide.
+        MOVIE_UNTIL.fetch_max(crate::queue::presented().saturating_add(12), Ordering::Relaxed);
     }
 }
 
@@ -52,7 +54,7 @@ pub fn note_map_cursor() {
 
 pub fn note_intro() {
     let frame = crate::queue::presented();
-    let previous = INTRO_UNTIL.fetch_max(frame.saturating_add(4), Ordering::Relaxed);
+    let previous = INTRO_UNTIL.fetch_max(frame.saturating_add(12), Ordering::Relaxed);
     #[cfg(feature = "diagnostics")]
     if previous == 0 || previous < frame {
         tracing::debug!(frame, "virtual HUD intro playback detected");

@@ -350,6 +350,15 @@ fn load_xell(host: &crate::host::Host) -> Result<Api, String> {
     if status != 0 || context.is_null() {
         return Err(format!("xellD3D12CreateContext failed (status {status})"));
     }
+    // Wire the host graphics queue into XeLL (optional export present in XeSS SDK 3.0+)
+    // so XeLL can observe GPU queue completion timestamps on non-Intel GPUs.
+    // SAFETY: loaded module and live XeLL context + host graphics ID3D12CommandQueue.
+    if let Some(set_queue_sym) = unsafe { GetProcAddress(module, c"xellD3D12SetAppQueue".as_ptr().cast()) } {
+        let set_queue: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 =
+            unsafe { std::mem::transmute(set_queue_sym) };
+        let q_status = unsafe { set_queue(context, host.graphics_queue().as_raw()) };
+        tracing::info!(q_status, "XeLL: bound host graphics queue (xellD3D12SetAppQueue)");
+    }
     tracing::info!(path = %loaded_from, "XeLL: loaded vendor-agnostic D3D12 low-latency backend");
     Ok(Api {
         backend: Backend::XeLL {
