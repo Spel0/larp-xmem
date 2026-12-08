@@ -115,6 +115,7 @@ enum ControlRow {
     InvertY,
     WheelInvert,
     VehicleAutoCenter,
+    Prompts,
     KeyboardDriving,
     Bind(usize),
     ResetDefaults,
@@ -128,6 +129,7 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::InvertY,
         ControlRow::WheelInvert,
         ControlRow::VehicleAutoCenter,
+        ControlRow::Prompts,
         ControlRow::KeyboardDriving,
     ];
     for i in 0..mouse::CONTROLS.len() {
@@ -640,12 +642,20 @@ fn control_choice_count(row: ControlRow) -> usize {
         | ControlRow::KeyboardDriving
         | ControlRow::ResetDefaults => 2,
         ControlRow::VehicleAutoCenter | ControlRow::Profile => 3,
+        ControlRow::Prompts => prompts_start().values.len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
 }
 
-fn control_current_edit_idx(row: ControlRow) -> usize {
+/// The start option `prompts`: the icon style the title loads at the next
+/// start (the new look's "Button icons" row writes the same value).
+fn prompts_start() -> &'static super::extra::Start {
+    let i = super::extra::start("prompts").expect("the prompts start option");
+    &super::extra::STARTS[i]
+}
+
+fn control_current_edit_idx(s: &State, row: ControlRow) -> usize {
     match row {
         ControlRow::Profile => mouse::Profile::ALL
             .iter()
@@ -660,6 +670,10 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
             mouse::AutoCenterMode::Auto => 1,
             mouse::AutoCenterMode::On => 2,
         },
+        ControlRow::Prompts => super::extra::current(
+            s,
+            super::extra::start("prompts").expect("the prompts start option"),
+        ),
         ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
         ControlRow::ResetDefaults => 0,
         ControlRow::Bind(_) => 0,
@@ -671,6 +685,10 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         ControlRow::Profile => mouse::Profile::ALL[idx.min(mouse::Profile::ALL.len() - 1)]
             .label()
             .to_owned(),
+        ControlRow::Prompts => {
+            let start = prompts_start();
+            super::extra::name(start.values[idx.min(start.values.len() - 1)].1).to_owned()
+        }
         ControlRow::Enabled
         | ControlRow::InvertY
         | ControlRow::WheelInvert => {
@@ -773,6 +791,15 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
                 )
             })
         }
+        ControlRow::Prompts => {
+            let i = super::extra::start("prompts").expect("the prompts start option");
+            super::extra::set(s, i, idx);
+            let start = prompts_start();
+            Ok(format!(
+                "Button icons -> {} (applies at the next start)",
+                super::extra::name(start.values[idx.min(start.values.len() - 1)].1)
+            ))
+        }
         ControlRow::KeyboardDriving => {
             let on = idx != 0;
             mouse::set_keyboard_driving(on).map(|p| {
@@ -850,6 +877,15 @@ fn act_on_controls(s: &mut State, act: u32) {
                     "Fixed by LARP_CONTROLS=pad in the environment: not changed here.".to_owned(),
                 );
             }
+            ControlRow::Prompts
+                if super::extra::fixed(
+                    super::extra::start("prompts").expect("the prompts start option"),
+                ) =>
+            {
+                s.menu.note = Some(
+                    "Fixed by LARP_PROMPTS in the environment: not changed here.".to_owned(),
+                );
+            }
             ControlRow::Bind(control_idx) => {
                 mouse::set_capturing_rebind(true);
                 s.menu.rebind = Some(Rebind {
@@ -861,7 +897,7 @@ fn act_on_controls(s: &mut State, act: u32) {
                 );
             }
             _ => {
-                s.menu.edit = Some(control_current_edit_idx(cur));
+                s.menu.edit = Some(control_current_edit_idx(s, cur));
             }
         }
     } else if act & BACK != 0 {
@@ -1029,7 +1065,10 @@ fn title_row(page: usize) -> Row {
     row(Band::Title, title)
 }
 
-fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'static str) {
+fn control_row_info(
+    s: &State,
+    item: ControlRow,
+) -> (&'static str, String, &'static str, &'static str) {
     let on_off = |v: bool| if v { "on".to_owned() } else { "off".to_owned() };
     match item {
         ControlRow::Profile => (
@@ -1080,6 +1119,17 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             },
             "Vehicle camera auto-center: on (stock), auto (1.5s mouse hold), or off (F8 cycles live when hooked).",
         ),
+        ControlRow::Prompts => {
+            let start = prompts_start();
+            let i = super::extra::start("prompts").expect("the prompts start option");
+            let at = super::extra::current(s, i);
+            (
+                larp_core::i18n::text("look.start.prompts.label"),
+                super::extra::name(start.values[at].1).to_owned(),
+                if super::extra::fixed(i) { "env" } else { "restart" },
+                larp_core::i18n::text("look.start.prompts.about"),
+            )
+        }
         ControlRow::KeyboardDriving => (
             larp_core::i18n::text("controls.keyboard_driving.label"),
             larp_core::i18n::text(if mouse::keyboard_driving_wanted() { "menu.choice.on" } else { "menu.choice.off" }).to_owned(),
@@ -1128,7 +1178,7 @@ fn show_controls(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, tag, _) = control_row_info(item);
+        let (label, value, tag, _) = control_row_info(s, item);
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, label, label_tone)];
         let tag_tone = match tag {
@@ -1163,7 +1213,7 @@ fn show_controls(s: &State) {
     rows.push(rule());
     let selected_about = list
         .get(at)
-        .map(|&item| control_row_info(item).3)
+        .map(|&item| control_row_info(s, item).3)
         .unwrap_or("");
     let mut about = wrap(selected_about, (COLUMNS - 2) as usize);
     about.resize(ABOUT_ROWS, String::new());
@@ -1178,6 +1228,8 @@ fn show_controls(s: &State) {
             "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
             mouse::CONTROLS[i].default_text
         )
+    } else if let Some(ControlRow::Prompts) = list.get(at).copied() {
+        "Applies at the next start: the title loads the chosen button icons, or picks them from the input connected at launch when set to auto.".to_owned()
     } else {
         "Applies immediately and updates controls.ini. Hotkeys while captured: [ / ] adjust sensitivity."
             .to_owned()
@@ -1470,6 +1522,26 @@ mod dlc_tests {
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    /// The classic Controls panel offers the same button-icons choice as
+    /// the new look: auto, Xbox, PlayStation or keyboard caps, kept as the
+    /// start option `larp run` reads.
+    #[test]
+    fn classic_controls_offer_the_button_icons_setting() {
+        let rows = control_rows();
+        let row = rows
+            .iter()
+            .copied()
+            .find(|row| matches!(row, ControlRow::Prompts))
+            .expect("the button icons row");
+        assert_eq!(control_choice_count(row), 4);
+        let start = prompts_start();
+        assert_eq!(start.key, "prompts");
+        assert_eq!(
+            start.values.iter().map(|(value, _)| *value).collect::<Vec<_>>(),
+            ["auto", "xbox", "playstation", "keys"]
+        );
+    }
 
     #[test]
     fn keys_still_down_after_the_dialog_keep_the_menu_waiting() {
