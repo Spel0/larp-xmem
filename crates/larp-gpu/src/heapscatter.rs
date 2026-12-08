@@ -21,12 +21,21 @@
 //! writes as they were (the card's own bytes among them).
 //!
 //! Every host submission goes behind the scatter's fence where it goes
-//! behind the copy queue's ([`behind`], from `Host::behind_copies`), so a
-//! submission's lists and the lists and table of its send are used again,
-//! and its upload pieces given back, once it has finished and the scatter's
-//! fence has completed, as the copy queue's are. The choice is made once a
-//! run, before the first send: if the pipeline cannot be made or a batch
-//! overflows 32-bit scatter offsets, the copy queue handles the batch.
+//! behind the copy queue's ([`behind`], from `Host::behind_copies`), so the
+//! upload pieces a send reads are given back once its submission has
+//! finished, as the copy queue's are. A list of the scatter's and its table
+//! are run and read by the scatter's queue alone, so they are used again
+//! once the scatter's fence has passed them (at most [`MAX_KEPT_LISTS`] in
+//! flight).
+//!
+//! The choice is made once a run, before the first send. A batch the
+//! scatter cannot take (a place past 32 bits, every kept list still in
+//! flight, no list or no table memory) goes to the copy queue instead,
+//! nothing having been recorded for it: the copy queue then waits on the
+//! card for every scatter sent before it, and the next scatter for the copy
+//! queue ([`Order`]), so the heap's bytes land in send order whichever queue
+//! writes them. Errors once a list has been recorded (closing, executing,
+//! signalling it) still end the run, as the copy queue's do.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -295,8 +304,8 @@ fn plan(n: usize, get: impl Fn(usize) -> (usize, u64, u64, u64)) -> Option<Plan>
 }
 
 /// Maximum in-flight scatter command lists / upload tables retained in `KEPT`.
-/// If all entries remain busy on the host submission or scatter timeline,
-/// `take_list()` signals saturation so `send()` falls back to the copy queue
+/// If all entries are still behind the scatter's fence, `take_list()` signals
+/// saturation so `send()` falls back to the copy queue (in order, [`Order`])
 /// rather than retaining unbounded upload buffers.
 const MAX_KEPT_LISTS: usize = 8;
 
@@ -305,12 +314,14 @@ const MAX_KEPT_LISTS: usize = 8;
 /// The copy queue only feeds uploads and never executes consumers of the fed heap.
 const HOST_QUEUES: usize = 2;
 
-/// A list of the scatter's, the submission it went ahead of, the scatter fence
-/// value signalled behind its execution, the lease of the allocator it was
-/// recorded from, and its table's upload buffer (mapped; its bytes). Used again
-/// only once both that submission and that scatter fence value have completed.
+/// A list of the scatter's, the scatter fence value signalled behind its
+/// execution, the lease of the allocator it was recorded from, and its table's
+/// upload buffer (mapped; its bytes). Only the scatter's queue runs the list
+/// and reads the table, and the lease is the list's own (an allocator resets
+/// only once every list's lease is back, `crate::allocators`), so it is used
+/// again once that scatter fence value has completed. The sources it read are
+/// kept by the caller until the host submission behind it has finished.
 struct Kept {
-    number: u64,
     scatter_fence: u64,
     lease: Option<crate::allocators::Lease>,
     list: ID3D12GraphicsCommandList,
@@ -385,22 +396,16 @@ enum TakeList {
 }
 
 /// Returns whether a kept scatter entry's command list and upload table are
-/// idle on both the host submission timeline (`finished_sub`) and the scatter
-/// queue's fence (`completed_fence`).
+/// idle: the scatter queue's fence (`completed_fence`) has passed the value
+/// signalled behind it (`entry_fence`).
 #[inline]
-fn kept_ready(
-    entry_sub: u64,
-    entry_fence: u64,
-    finished_sub: u64,
-    completed_fence: u64,
-) -> bool {
-    entry_sub <= finished_sub && entry_fence <= completed_fence
+fn kept_ready(entry_fence: u64, completed_fence: u64) -> bool {
+    entry_fence <= completed_fence
 }
 
-/// A kept list whose submission and scatter fence have both finished, or a new
-/// one (bounded by `MAX_KEPT_LISTS`); open.
+/// A kept list the scatter fence has passed, or a new one (bounded by
+/// `MAX_KEPT_LISTS`); open.
 fn take_list(scatter: &Scatter) -> TakeList {
-    let finished = crate::host::submissions().1;
     // SAFETY: plain query on a live D3D12 fence.
     let scatter_done = unsafe { scatter.fence.GetCompletedValue() };
     let mut dropped = Vec::new();
@@ -409,13 +414,13 @@ fn take_list(scatter: &Scatter) -> TakeList {
         for k in kept
             .entries
             .iter_mut()
-            .filter(|k| kept_ready(k.number, k.scatter_fence, finished, scatter_done))
+            .filter(|k| kept_ready(k.scatter_fence, scatter_done))
         {
             if let Some(lease) = k.lease.take() {
                 dropped.push(lease);
             }
         }
-        let found = kept.take_ready(|k| kept_ready(k.number, k.scatter_fence, finished, scatter_done));
+        let found = kept.take_ready(|k| kept_ready(k.scatter_fence, scatter_done));
         let can_alloc = found.is_some() || kept.can_allocate();
         (found, can_alloc)
     };
@@ -437,7 +442,6 @@ fn take_list(scatter: &Scatter) -> TakeList {
                 return TakeList::Failed;
             };
             Kept {
-                number: 0,
                 scatter_fence: 0,
                 lease: None,
                 list,
@@ -467,19 +471,89 @@ static NEXT_FENCE: AtomicU64 = AtomicU64::new(1);
 static SENT: AtomicU64 = AtomicU64::new(0);
 static WAITED: Mutex<[u64; HOST_QUEUES]> = Mutex::new([0; HOST_QUEUES]);
 static OVERFLOW_WARNED: AtomicBool = AtomicBool::new(false);
+static FAILED_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Which queue wrote the fed heap last, so that a batch going to the other
+/// one goes behind it on the card: the copy queue and the scatter's queue
+/// each run their own sends in order, but nothing orders one against the
+/// other (the host queues wait for both, which says both finished, not which
+/// wrote last). Taken under `SEND_LOCK`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Order {
+    /// The highest scatter fence value the copy queue was told to wait for
+    /// (or saw completed when it took a batch).
+    copy_behind: u64,
+    /// The copy queue took heap copies since the last scatter.
+    heap_on_copy: bool,
+}
+
+impl Order {
+    const fn new() -> Self {
+        Self {
+            copy_behind: 0,
+            heap_on_copy: false,
+        }
+    }
+
+    /// A batch goes to the copy queue, `sent` being the last scatter fence
+    /// value signalled and `done` the one completed: the value the copy queue
+    /// must wait for first, if any.
+    fn to_copy(&mut self, sent: u64, done: u64) -> Option<u64> {
+        self.heap_on_copy = true;
+        if sent <= self.copy_behind {
+            return None;
+        }
+        self.copy_behind = sent;
+        (done < sent).then_some(sent)
+    }
+
+    /// A batch goes to the scatter: whether it must wait for the copy queue
+    /// first (heap copies went there since the last scatter).
+    fn to_scatter(&mut self) -> bool {
+        std::mem::take(&mut self.heap_on_copy)
+    }
+}
+
+static ORDER: Mutex<Order> = Mutex::new(Order::new());
 
 /// Since the last line: sends, copies given, entries, runs, dispatches,
-/// bytes; waits put on host queues.
-static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+/// bytes; waits put on host queues; batches left to the copy queue; waits
+/// between the scatter's queue and the copy queue (`Order`).
+static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 
-/// Ahead of submission `number`'s lists, under the submission lock: the fed
+/// The copy queue takes a batch the scatter did not (under `SEND_LOCK`,
+/// nothing recorded for it): it goes behind every scatter sent so far, and
+/// the next scatter behind it ([`Order`]). `false`, for the caller's
+/// copy-queue path.
+fn fall_back(scatter: &Scatter) -> bool {
+    COUNTS[7].fetch_add(1, Ordering::Relaxed);
+    let sent = SENT.load(Ordering::Acquire);
+    // SAFETY: plain query on a live D3D12 fence.
+    let done = unsafe { scatter.fence.GetCompletedValue() };
+    let wait = ORDER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .to_copy(sent, done);
+    if let (Some(value), Some(h)) = (wait, host()) {
+        if let Err(e) = h.copy_queue_wait(&scatter.fence, value) {
+            fail(format_args!(
+                "the copy queue could not be told to wait for the fed heap's scatter ({e})"
+            ));
+        }
+        COUNTS[8].fetch_add(1, Ordering::Relaxed);
+    }
+    false
+}
+
+/// Ahead of a host submission's lists, under the submission lock: the fed
 /// heap's copies `queued`, in the order given, into the heap's card buffer
 /// `heap`, on the scatter's queue. Returns `true` if handled (including an
-/// empty/zero-byte batch), or `false` if the batch cannot be scattered (e.g.
-/// 32-bit offset overflow beyond `u32::MAX`) so the caller falls back to the
-/// copy queue. Upload buffers remain the caller's to keep until `number` has
+/// empty/zero-byte batch), or `false` if the batch is left to the copy queue
+/// (a place past 32 bits, every kept list in flight, no list or table
+/// memory), the copy queue having been put behind the scatter ([`Order`]).
+/// Upload buffers remain the caller's to keep until that submission has
 /// finished, as for `Host::copy_send`.
-pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> bool {
+pub(crate) fn send(queued: &[Queued], heap: &ID3D12Resource) -> bool {
     let _zone = larp_tracy::zone!("heap scatter");
     let Some(scatter) = scatter() else {
         return false;
@@ -488,24 +562,25 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
         return true;
     }
     _zone.value(queued.len() as u64);
-    let Some(plan) = ({
+    let planned = {
         let _zone = larp_tracy::zone!("heap scatter: plan");
         plan(queued.len(), |i| {
             let q = &queued[i];
             (q.buffer.as_raw() as usize, q.offset, q.at, q.len)
         })
-    }) else {
+    };
+    let _send_guard = SEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(plan) = planned else {
         if !OVERFLOW_WARNED.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 "the fed heap's copies exceed 4 GiB (32-bit scatter limit); falling back to the copy queue for overflowing batches"
             );
         }
-        return false;
+        return fall_back(scatter);
     };
     if plan.entries.is_empty() {
         return true;
     }
-    let _send_guard = SEND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut kept = match take_list(scatter) {
         TakeList::Ready(k) => k,
         TakeList::PoolFull => {
@@ -515,9 +590,14 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
                     "the fed heap's scatter reached MAX_KEPT_LISTS in flight; falling back to the copy queue"
                 );
             }
-            return false;
+            return fall_back(scatter);
         }
-        TakeList::Failed => fail(format_args!("no list for the fed heap's scatter")),
+        TakeList::Failed => {
+            if !FAILED_WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!("the fed heap's scatter has no list; falling back to the copy queue");
+            }
+            return fall_back(scatter);
+        }
     };
     let bytes = (plan.entries.len() * 16) as u64;
     if kept.table.as_ref().is_none_or(|&(_, _, size)| size < bytes) {
@@ -527,9 +607,17 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
         let Some((buffer, data)) =
             host().and_then(|h| h.upload_buffer(crate::hostmem::Pool::Upload, size))
         else {
-            fail(format_args!(
-                "no upload memory for the fed heap's scatter table"
-            ));
+            if !FAILED_WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "no upload memory for the fed heap's scatter table; falling back to the copy queue"
+                );
+            }
+            // Nothing was recorded: the list is closed and dropped with its
+            // lease (its earlier run, if any, is behind the scatter's fence).
+            // SAFETY: an open list of ours, holding nothing.
+            let _ = unsafe { kept.list.Close() };
+            drop(kept);
+            return fall_back(scatter);
         };
         crate::host::name(&buffer, || "the fed heap's scatter table".to_owned());
         kept.table = Some((buffer, data, size));
@@ -540,11 +628,28 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
     unsafe {
         std::ptr::copy_nonoverlapping(plan.entries.as_ptr().cast::<u8>(), *data, bytes as usize)
     };
+    // Heap copies the copy queue took since the last scatter land first.
+    let behind_copy = ORDER.lock().unwrap_or_else(|e| e.into_inner()).to_scatter();
+    if behind_copy && let Some(h) = host() {
+        let (copy_fence, copy_value) = h.copies_signalled();
+        // SAFETY: plain query on a live D3D12 fence.
+        if copy_value > 0 && unsafe { copy_fence.GetCompletedValue() } < copy_value {
+            // SAFETY: the scatter's queue and the copy queue's fence, at a
+            // value already signalled on the copy queue.
+            if let Err(e) = unsafe { scatter.queue.Wait(copy_fence, copy_value) } {
+                fail(format_args!(
+                    "the fed heap's scatter could not be told to wait for the copy queue ({e})"
+                ));
+            }
+            COUNTS[8].fetch_add(1, Ordering::Relaxed);
+        }
+    }
     let list = &kept.list;
     let signal_value = NEXT_FENCE.fetch_add(1, Ordering::AcqRel);
     let mut moved = 0u64;
-    // SAFETY: the list is open on this thread's allocator; the table, the
-    // sources and the heap live until `number` and `signal_value` have finished.
+    // SAFETY: the list is open on this thread's allocator; the table lives
+    // until `signal_value` has completed, the sources and the heap until the
+    // host submission behind it has finished.
     let sent = unsafe {
         crate::submitzones::host(|| -> windows::core::Result<()> {
             {
@@ -574,7 +679,6 @@ pub(crate) fn send(number: u64, queued: &[Queued], heap: &ID3D12Resource) -> boo
     for e in &plan.entries {
         moved += u64::from(e[2]);
     }
-    kept.number = number;
     kept.scatter_fence = signal_value;
     if let Some(lease) = &kept.lease {
         lease.closed();
@@ -682,14 +786,15 @@ pub(crate) fn behind(queue: &ID3D12CommandQueue, index: usize) {
 /// The report's line of the scatter, per frame, when it ran (INFO with
 /// `LARP_CARD_TIMES`).
 pub(crate) fn line(frames: f64) {
-    let c: [u64; 7] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
+    let c: [u64; 9] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
     if c[0] == 0 {
         return;
     }
     let n = |v: u64| v as f64 / frames;
     let text = format!(
         "the fed heap's scatter per frame (LARP_OPT_HEAP_SCATTER): {:.1} sends of {:.1} copies, {:.1} entries in {:.1} runs, \
-         {:.1} dispatches, {:.2} MB; host queues told to wait for it {:.1}",
+         {:.1} dispatches, {:.2} MB; host queues told to wait for it {:.1}; {:.1} batches left to the copy queue, \
+         {:.1} waits between it and the copy queue",
         n(c[0]),
         n(c[1]),
         n(c[2]),
@@ -697,6 +802,8 @@ pub(crate) fn line(frames: f64) {
         n(c[4]),
         c[5] as f64 / 1e6 / frames,
         n(c[6]),
+        n(c[7]),
+        n(c[8]),
     );
     if crate::cardzones::times() {
         tracing::info!("{text}");
@@ -807,29 +914,128 @@ mod tests {
     }
 
     #[test]
-    fn kept_ready_requires_both_submission_and_scatter_fence() {
+    fn kept_ready_follows_the_scatter_fence_alone() {
         // Baseline zeroed entries are immediately ready.
-        assert!(kept_ready(0, 0, 0, 0));
+        assert!(kept_ready(0, 0));
 
-        // Exact inclusive bounds on both timelines are ready.
-        assert!(kept_ready(7, 4, 7, 4));
-        assert!(kept_ready(7, 4, 12, 9));
+        // Inclusive bound on the scatter fence.
+        assert!(kept_ready(4, 4));
+        assert!(kept_ready(4, 9));
 
-        // Submission not finished yet: must wait even if scatter fence passed.
-        assert!(!kept_ready(8, 4, 7, 4));
-        assert!(!kept_ready(8, 0, 7, 100));
-
-        // Scatter fence not completed yet: must wait even if host submission finished.
-        assert!(!kept_ready(7, 5, 7, 4));
-        assert!(!kept_ready(0, 1, 100, 0));
-
-        // Neither boundary reached yet.
-        assert!(!kept_ready(8, 5, 7, 4));
+        // Scatter fence not completed yet: must wait.
+        assert!(!kept_ready(5, 4));
+        assert!(!kept_ready(1, 0));
 
         // 64-bit upper limits behave cleanly without overflow or wraparound.
-        assert!(kept_ready(u64::MAX, u64::MAX, u64::MAX, u64::MAX));
-        assert!(!kept_ready(u64::MAX, 0, u64::MAX - 1, u64::MAX));
-        assert!(!kept_ready(0, u64::MAX, u64::MAX, u64::MAX - 1));
+        assert!(kept_ready(u64::MAX, u64::MAX));
+        assert!(!kept_ready(u64::MAX, u64::MAX - 1));
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Op {
+        /// The batch of this number writes the heap's bytes.
+        Write(u64),
+        /// Wait for fence `0` (scatter) or `1` (copy) to reach the value.
+        Wait(usize, u64),
+        /// Signal fence `0` (scatter) or `1` (copy) to the value.
+        Signal(usize, u64),
+    }
+
+    /// The two queues' ops for batches going to the scatter (`true`) or the
+    /// copy queue (`false`) in turn, with `Order`'s waits if `ordered`; as
+    /// `send` / `fall_back` / `Host::copies_signalled` put them.
+    fn queues_for(route: &[bool], ordered: bool) -> [Vec<Op>; 2] {
+        let mut order = Order::new();
+        let mut queues = [Vec::new(), Vec::new()];
+        let (mut scatter_sent, mut copy_sent) = (0u64, 0u64);
+        for (i, &scattered) in route.iter().enumerate() {
+            let batch = i as u64 + 1;
+            if scattered {
+                if order.to_scatter() && ordered && copy_sent > 0 {
+                    queues[0].push(Op::Wait(1, copy_sent));
+                }
+                queues[0].push(Op::Write(batch));
+                scatter_sent += 1;
+                queues[0].push(Op::Signal(0, scatter_sent));
+            } else {
+                if let Some(v) = order.to_copy(scatter_sent, 0)
+                    && ordered
+                {
+                    queues[1].push(Op::Wait(0, v));
+                }
+                queues[1].push(Op::Write(batch));
+                copy_sent += 1;
+                queues[1].push(Op::Signal(1, copy_sent));
+            }
+        }
+        queues
+    }
+
+    /// The batches' writes in the order the card runs them, the queue
+    /// `first` (`0` scatter, `1` copy) running whenever it can: the other
+    /// queue only once it is empty or waiting.
+    fn run(mut queues: [Vec<Op>; 2], first: usize) -> Vec<u64> {
+        let mut fences = [0u64; 2];
+        let mut at = [0usize; 2];
+        let mut writes = Vec::new();
+        loop {
+            let mut stepped = false;
+            for q in [first, 1 - first] {
+                if let Some(&op) = queues[q].get(at[q]) {
+                    match op {
+                        Op::Wait(f, v) if fences[f] < v => continue,
+                        Op::Wait(..) => {}
+                        Op::Write(b) => writes.push(b),
+                        Op::Signal(f, v) => fences[f] = v,
+                    }
+                    at[q] += 1;
+                    stepped = true;
+                    break;
+                }
+            }
+            if !stepped {
+                assert!(
+                    at[0] == queues[0].len() && at[1] == queues[1].len(),
+                    "the queues wait on each other"
+                );
+                queues.iter_mut().for_each(Vec::clear);
+                return writes;
+            }
+        }
+    }
+
+    #[test]
+    fn scatter_fallback_scatter_writes_the_heap_in_send_order() {
+        // Scatter, fall back, scatter, fall back twice, scatter, fall back.
+        let route = [true, false, true, false, false, true, false];
+        let in_order: Vec<u64> = (1..=route.len() as u64).collect();
+        for first in [0, 1] {
+            assert_eq!(
+                run(queues_for(&route, true), first),
+                in_order,
+                "queue {first} running first"
+            );
+        }
+        // Without the waits an idle copy queue runs a later batch first.
+        assert_ne!(run(queues_for(&route, false), 1), in_order);
+    }
+
+    #[test]
+    fn order_waits_only_where_the_producer_changes() {
+        let mut order = Order::new();
+        // Nothing scattered yet: the copy queue need not wait.
+        assert_eq!(order.to_copy(0, 0), None);
+        assert!(order.to_scatter());
+        assert!(!order.to_scatter(), "one wait per change of producer");
+        // Scatter 1 in flight: the copy queue waits for it, once.
+        assert_eq!(order.to_copy(1, 0), Some(1));
+        assert_eq!(order.to_copy(1, 0), None);
+        assert!(order.to_scatter());
+        // Scatter 2 already done on the card: no wait, but still recorded.
+        assert_eq!(order.to_copy(2, 2), None);
+        assert_eq!(order.copy_behind, 2);
+        assert!(order.to_scatter());
+        assert!(!order.to_scatter());
     }
 
     /// The scatter on the PC's own card: random copies of 1 to 300 bytes at
@@ -1040,24 +1246,19 @@ mod tests {
     fn kept_pool_enforces_count_bound_and_tracks_high_water_bytes() {
         #[derive(Clone)]
         struct FakeKept {
-            number: u64,
             fence: u64,
             table_bytes: usize,
         }
 
         let mut pool: KeptPool<FakeKept> = KeptPool::new();
-        let mut finished_sub = 0u64;
         let mut completed_fence = 0u64;
         let mut next_fence = 1u64;
         let mut rejected = 0usize;
 
-        // Hold both completion fences back and send more batches than MAX_KEPT_LISTS.
+        // Hold the scatter fence back and send more batches than MAX_KEPT_LISTS.
         for batch in 1..=(MAX_KEPT_LISTS + 5) {
             let table_bytes = (64usize << 10) << ((batch - 1) % 3);
-            if let Some(mut reused) =
-                pool.take_ready(|k| kept_ready(k.number, k.fence, finished_sub, completed_fence))
-            {
-                reused.number = batch as u64;
+            if let Some(mut reused) = pool.take_ready(|k| kept_ready(k.fence, completed_fence)) {
                 reused.fence = next_fence;
                 reused.table_bytes = reused.table_bytes.max(table_bytes);
                 next_fence += 1;
@@ -1065,7 +1266,6 @@ mod tests {
             } else if pool.can_allocate() {
                 pool.push(
                     FakeKept {
-                        number: batch as u64,
                         fence: next_fence,
                         table_bytes,
                     },
@@ -1077,20 +1277,18 @@ mod tests {
             }
         }
 
-        assert_eq!(rejected, 5, "batches beyond MAX_KEPT_LISTS must fall back when fences stay held");
+        assert_eq!(rejected, 5, "batches beyond MAX_KEPT_LISTS must fall back when the fence stays held");
         assert_eq!(pool.entries.len(), MAX_KEPT_LISTS);
         assert_eq!(pool.peak_count, MAX_KEPT_LISTS);
         let expected_peak_bytes: usize = pool.entries.iter().map(|k| k.table_bytes).sum();
         assert_eq!(pool.peak_table_bytes, expected_peak_bytes);
 
-        // Advance both timelines so entries become reusable without allocating beyond MAX_KEPT_LISTS.
-        finished_sub = MAX_KEPT_LISTS as u64;
+        // Advance the scatter fence so entries become reusable without allocating beyond MAX_KEPT_LISTS.
         completed_fence = next_fence;
-        for batch in 1..=4 {
+        for _ in 1..=4 {
             let mut reused = pool
-                .take_ready(|k| kept_ready(k.number, k.fence, finished_sub, completed_fence))
+                .take_ready(|k| kept_ready(k.fence, completed_fence))
                 .expect("completed entry must be reused");
-            reused.number = finished_sub + batch as u64;
             reused.fence = next_fence;
             next_fence += 1;
             pool.push(reused, |k| k.table_bytes);

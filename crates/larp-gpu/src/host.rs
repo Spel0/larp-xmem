@@ -8475,12 +8475,13 @@ impl Host {
         };
         // The fed heap's copies as one compute scatter (`crate::heapscatter`),
         // beside the copy queue: the other classes write other buffers. If
-        // scatter cannot take this batch (e.g. a 32-bit offset overflow), fall
-        // back cleanly to the copy queue. Standalone upload buffers are still
-        // retired either way.
+        // scatter cannot take this batch (e.g. a 32-bit offset overflow or
+        // every scatter list in flight), it goes to the copy queue, which
+        // `heapscatter::send` has put behind the scatters before it.
+        // Standalone upload buffers are still retired either way.
         let scattered = match heap {
             Some((ref queued, ref buffer)) if crate::heapscatter::on() => {
-                crate::heapscatter::send(number, queued, buffer)
+                crate::heapscatter::send(queued, buffer)
             }
             _ => false,
         };
@@ -8958,6 +8959,25 @@ impl Host {
             self.copy_sent.store(value, Ordering::Release);
             COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The copy queue's fence and a value of it behind everything sent to the
+    /// copy queue so far (signalled here if it was not yet), for a queue that
+    /// must run behind those copies (`crate::heapscatter`'s, after heap copies
+    /// it left to the copy queue). Under the submission lock, as
+    /// [`Host::copy_send`] is.
+    pub(crate) fn copies_signalled(&self) -> (&ID3D12Fence, u64) {
+        self.signal_copies();
+        (&self.copy_fence, self.copy_sent.load(Ordering::Acquire))
+    }
+
+    /// The copy queue runs nothing sent to it from here on before `fence` has
+    /// reached `value` (`crate::heapscatter`: heap copies it left to the copy
+    /// queue go behind its earlier scatters). Under the submission lock.
+    pub(crate) fn copy_queue_wait(&self, fence: &ID3D12Fence, value: u64) -> windows::core::Result<()> {
+        // SAFETY: our copy queue and a live fence, at a value already
+        // signalled on another queue.
+        unsafe { self.copy_queue.Wait(fence, value) }
     }
 
     /// Host queue `queue` runs nothing sent to it from here on before the

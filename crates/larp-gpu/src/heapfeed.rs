@@ -1827,7 +1827,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     if crate::cardzones::times() {
         lie(&queued);
     }
-    if crate::heapscatter::on() && crate::heapscatter::send(number, &queued, &buffer) {
+    if crate::heapscatter::on() && crate::heapscatter::send(&queued, &buffer) {
         for q in queued {
             if q.arena.is_none() {
                 crate::host::retire(q.buffer);

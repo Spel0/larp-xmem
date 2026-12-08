@@ -105,7 +105,7 @@ pub(crate) fn opt_heap_scatter() -> bool {
                 on,
                 "perf: LARP_OPT_HEAP_SCATTER ignored on native Windows (gated to Wine/Proton via on_wine())"
             );
-        } else {
+        } else if on {
             tracing::info!(
                 on,
                 "perf: fed heap copies as one compute scatter (LARP_OPT_HEAP_SCATTER, Wine/Proton opt-in)"
