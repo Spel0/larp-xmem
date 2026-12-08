@@ -1,6 +1,6 @@
 # larp-xmem
 
-Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `v1.2.4` (`origin/main`) engine/stability updates with `release/linux-v1.2.3` Linux/RADV support, targeted CPU/GPU ports, and a standalone GUI launcher + AppImage — running cleanly on **stock RADV + stock Proton** with no custom Mesa/Wine patches required.
+Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `v1.2.5` (`origin/main`) engine/stability updates with `release/linux-v1.2.3` Linux/RADV support, targeted CPU/GPU ports, and a standalone GUI launcher + AppImage — running cleanly on **stock RADV + stock Proton** with no custom Mesa/Wine patches required.
 
 ---
 
@@ -43,7 +43,7 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4)** at **3440×1440 Ultrawide**, RT O
 
 ## Why It's Better
 
-- **Upstream `v1.2.4` + Linux merge base:** Combines `release/linux-v1.2.3` with upstream `v1.2.4` (`mimalloc`, macro-tile coalesced detiling, present fast-path, warm pipeline manifest + cached root signatures, parallel DXC shader builds, `ResourceDesc1` 64-byte ABI & range-allocator crash fixes, Raw Input routing) plus 5 allocation-reuse commits (`descriptor/stage`, `finals`, `draw`/`primitive`, `frame`, `mips`).
+- **Upstream `v1.2.5` + Linux merge base:** Combines `release/linux-v1.2.3` with upstream `v1.2.5` (`mimalloc`, macro-tile coalesced detiling, present fast-path, warm pipeline manifest + cached root signatures, parallel DXC shader builds, AMD Wave64 lane-mask fix, spatial/XMA/Opus audio fixes, queue fence/sparse-unmap/barrier/readback stability fixes, and `LARP_FSR_FG_VERSION` + FG pacing telemetry) plus 5 allocation-reuse commits (`descriptor/stage`, `finals`, `draw`/`primitive`, `frame`, `mips`).
 - **Background mip texture pre-creation & non-blocking `mips` trim:** Pre-creates streamed D3D12 placed textures on background detile worker threads (instead of stalling the GPU submit thread on `CreatePlacedResource`), adds lock-free `mips::take` and O(1) `FastMap`/`FastSet` lookups in `tex_send`, cutting `mips` submit time 10×–15× (`0.16–0.39 ms`) and locking GPU utilization at `95–99%`.
 - **ReBAR `GPU_UPLOAD` direct-write graphics heap (ON by default):** Writes announced graphics-heap updates directly into persistently mapped ReBAR VRAM (`LARP_REBAR_FED_HEAP=0` to disable; auto-falls back on non-ReBAR GPUs), slashing `small_send` 5×–10× and saving >1 GB VRAM + RAM.
 - **Coalesced `ExecuteCommandLists` submissions:** Prepends `mips_send`, `texture_drain`, and readback pre-lists into the submission's single `GRAPHICS` `ExecuteCommandLists` batch, cutting `tex_send` ~45–50%.
@@ -52,7 +52,7 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4)** at **3440×1440 Ultrawide**, RT O
 - **DirectStorage contiguous read merging:** Coalesces adjacent disk reads (≤4 MiB / ≤64 KiB gap), cutting Wine disk read syscalls ~2× during city streaming.
 - **RADV GPU & async compute (ON by default):** Flat `global_store`/`global_atomic` UAV barrier fence fix, redundant UAV/global barrier deduplication, RADV hardware SDMA transfer queue (`LARP_RADV_TRANSFER_QUEUE=1`), true `D3D12_COMMAND_LIST_TYPE_COMPUTE` async compute (`LARP_ASYNC_COMPUTE=0` to disable), and opt-in deferred pixel discards (`LARP_DEFER_DISCARDS=1`, off by default for RDNA 2 testing).
 - **Automatic physical-core thread spread (ON by default):** Automatically spreads title worker threads across distinct physical cores on symmetric/single-CCD SMT CPUs (`LARP_CORES=free` to disable) while keeping fast-core binding on hybrid/multi-CCD CPUs.
-- **Zero-hassle Linux launcher & AppImage:** Auto-detects Steam/Flatpak/Snap Proton builds and native display resolution, sets up a Windows 11 prefix + native Windows SDK `d3dcompiler_47.dll` (no `winetricks`) + FSR 4 DLLs automatically, includes Button Prompts (`LARP_PROMPTS`), Texture Detail, and Stream Budget controls, and supports SHA-256-verified in-app updates.
+- **Zero-hassle Linux launcher & AppImage:** Auto-detects Steam/Flatpak/Snap Proton builds and native display resolution, sets up a Windows 11 prefix + native Windows SDK `d3dcompiler_47.dll` (no `winetricks`) + FSR 4 DLLs automatically, includes **FSR FG Version (`LARP_FSR_FG_VERSION`)**, **Button Prompts (`LARP_PROMPTS`)**, Texture Detail, and Stream Budget controls, and supports SHA-256-verified in-app updates.
 
 ---
 

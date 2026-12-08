@@ -51,6 +51,12 @@ PROMPT_STYLES = [
     ("PlayStation", "playstation"),
     ("Xbox", "xbox"),
 ]
+FSR_FG_VERSIONS = [
+    ("Auto (Newest)", ""),
+    ("FSR 4.0", "4.0"),
+    ("FSR 3.1", "3.1"),
+    ("FSR 3.1.6", "3.1.6"),
+]
 
 ACCENT = "#ff5c8a"
 ACCENT2 = "#ffa14d"
@@ -184,6 +190,7 @@ class LauncherConfig:
     upscaler_scale: str = "quality"
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
+    fsr_fg_version: str = ""
     frame_rate: str = ""
     texture_detail: str = "full"
     stream_budget: str = "auto"
@@ -220,6 +227,9 @@ class LauncherConfig:
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
+        cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
+        if cfg.fsr_fg_version.lower() == "default":
+            cfg.fsr_fg_version = ""
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
@@ -239,6 +249,10 @@ class LauncherConfig:
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
+        if self.fsr_fg_version and self.fsr_fg_version != "default":
+            env["LARP_FSR_FG_VERSION"] = self.fsr_fg_version
+        else:
+            env.pop("LARP_FSR_FG_VERSION", None)
         if self.frame_rate:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
@@ -290,6 +304,7 @@ def run_selftest() -> int:
             stream_budget="6144",
             texture_detail="1 level down",
             prompts="playstation",
+            fsr_fg_version="3.1",
         )
         cfg.save(p)
         loaded = LauncherConfig.load(p)
@@ -298,7 +313,9 @@ def run_selftest() -> int:
         assert loaded.stream_budget == "6144"
         assert loaded.texture_detail == "1 level down"
         assert loaded.prompts == "playstation"
+        assert loaded.fsr_fg_version == "3.1"
         env = loaded.to_env_dict()
+        assert env["LARP_FSR_FG_VERSION"] == "3.1"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "1"
     print("larp_launcher selftest: OK")
     return 0
@@ -871,6 +888,19 @@ def run_gui() -> int:
             self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Frame Generation", "2x FSR/DLSS frame generation (doubles displayed smoothness).", self.fg_cb)
 
+            self.fsr_fg_ver_cb = ComboBox()
+            for lbl, val in FSR_FG_VERSIONS:
+                self.fsr_fg_ver_cb.addItem(lbl, val)
+            if self.cfg.fsr_fg_version and all(v != self.cfg.fsr_fg_version for _, v in FSR_FG_VERSIONS):
+                self.fsr_fg_ver_cb.addItem(f"Custom ({self.cfg.fsr_fg_version})", self.cfg.fsr_fg_version)
+            fg_idx = next(
+                (i for i in range(self.fsr_fg_ver_cb.count()) if self.fsr_fg_ver_cb.itemData(i) == self.cfg.fsr_fg_version),
+                0,
+            )
+            self.fsr_fg_ver_cb.setCurrentIndex(fg_idx)
+            self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("FSR FG Version", "Pin FSR frame generation version (LARP_FSR_FG_VERSION); use 3.1 if 4.0 misbehaves.", self.fsr_fg_ver_cb)
+
             g_pace = group(gv, "Frame Pacing & VRAM Control")
             self.cap_cb = ComboBox()
             for lbl, val in FRAME_CAPS:
@@ -1088,6 +1118,7 @@ def run_gui() -> int:
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             self.cfg.frame_generator = "dlss" if self.cfg.upscaler == "dlss" else "fsr"
+            self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
