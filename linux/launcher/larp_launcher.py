@@ -196,14 +196,12 @@ class LauncherConfig:
     stream_budget: str = "auto"
     prompts: str = "auto"
     extra: dict[str, str] = field(default_factory=dict)
+    overrides: dict[str, str] = field(default_factory=dict)
 
-    @classmethod
-    def load(cls, path: Path) -> "LauncherConfig":
-        cfg = cls()
-        if not path.is_file():
-            return cfg
-        raw: dict[str, str] = {}
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    @staticmethod
+    def parse_env_text(text: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for line in text.splitlines():
             s = line.strip()
             if not s or s.startswith("#") or "=" not in s:
                 continue
@@ -212,12 +210,39 @@ class LauncherConfig:
             key, val = s.split("=", 1)
             key = key.strip()
             val = val.strip()
+            if not key:
+                continue
             try:
                 parts = shlex.split(val)
                 val = parts[0] if parts else ""
             except ValueError:
                 val = val.strip('"').strip("'")
-            raw[key] = val
+            out[key] = val
+        return out
+
+    def overrides_text(self) -> str:
+        return "\n".join(f"{k}={v}" for k, v in self.overrides.items())
+
+    @classmethod
+    def load(cls, path: Path) -> "LauncherConfig":
+        cfg = cls()
+        if not path.is_file():
+            return cfg
+        raw: dict[str, str] = {}
+        ov: dict[str, str] = {}
+        in_overrides = False
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s == "# Custom overrides":
+                in_overrides = True
+                continue
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            parsed = cls.parse_env_text(s)
+            if in_overrides:
+                ov.update(parsed)
+            else:
+                raw.update(parsed)
 
         cfg.larp_home = raw.pop("LARP_HOME", cfg.larp_home)
         cfg.game_exe = raw.pop("LARP_GAME_EXE", cfg.game_exe)
@@ -235,9 +260,10 @@ class LauncherConfig:
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
         cfg.prompts = raw.pop("LARP_PROMPTS", "") or "auto"
         cfg.extra = raw
+        cfg.overrides = ov
         return cfg
 
-    def to_env_dict(self) -> dict[str, str]:
+    def _base_env_dict(self) -> dict[str, str]:
         env = dict(self.extra)
         env["LARP_HOME"] = self.larp_home
         if self.game_exe:
@@ -279,11 +305,20 @@ class LauncherConfig:
         env.setdefault("DISABLE_LSFGVK", "1")
         return env
 
+    def to_env_dict(self) -> dict[str, str]:
+        env = self._base_env_dict()
+        env.update(self.overrides)
+        return env
+
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         lines = ["# Managed by larp-xmem launcher (shared with ./linux/run.sh)"]
-        for k, v in self.to_env_dict().items():
+        for k, v in self._base_env_dict().items():
             lines.append(f'{k}="{v}"')
+        if self.overrides:
+            lines.append("# Custom overrides")
+            for k, v in self.overrides.items():
+                lines.append(f'{k}="{v}"')
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -305,6 +340,7 @@ def run_selftest() -> int:
             texture_detail="1 level down",
             prompts="playstation",
             fsr_fg_version="3.1",
+            overrides={"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"},
         )
         cfg.save(p)
         loaded = LauncherConfig.load(p)
@@ -314,9 +350,11 @@ def run_selftest() -> int:
         assert loaded.texture_detail == "1 level down"
         assert loaded.prompts == "playstation"
         assert loaded.fsr_fg_version == "3.1"
+        assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
         assert env["LARP_FSR_FG_VERSION"] == "3.1"
-        assert env["LARP_RADV_TRANSFER_QUEUE"] == "1"
+        assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
+        assert env["MANGOHUD"] == "1"
     print("larp_launcher selftest: OK")
     return 0
 
@@ -978,6 +1016,15 @@ def run_gui() -> int:
             ph.addWidget(proton_browse)
             p_paths.add("Proton Build", "Auto-detected from Steam & compatibilitytools.d, or pick a custom folder.", proton_wrap)
 
+            lv.addSpacing(8)
+            lv.addWidget(label("ENVIRONMENT OVERRIDES", "group"))
+            self.env_edit = QPlainTextEdit()
+            self.env_edit.setPlaceholderText("# One KEY=VALUE per line (overrides launcher settings & defaults)\n# Example: LARP_RECOMP=0\n# Example: MANGOHUD=1")
+            self.env_edit.setPlainText(self.cfg.overrides_text())
+            self.env_edit.setFixedHeight(86)
+            self.env_edit.textChanged.connect(self._on_setting_changed)
+            lv.addWidget(self.env_edit)
+
             save_row = QHBoxLayout()
             self.repair_btn = QPushButton("Repair Setup")
             self.repair_btn.setObjectName("ghost")
@@ -1123,6 +1170,7 @@ def run_gui() -> int:
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             self.cfg.prompts = str(self.prompts_cb.currentData() or "auto")
+            self.cfg.overrides = LauncherConfig.parse_env_text(self.env_edit.toPlainText())
             return self.cfg
 
         def _is_running(self) -> bool:
