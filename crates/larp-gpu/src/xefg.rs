@@ -1,0 +1,517 @@
+//! Intel XeSS Frame Generation (`libxess_fg.dll`) swapchain backend.
+//!
+//! Opt-in via `LARP_FRAME_GENERATOR=xefg` (or `LARP_FG_BACKEND=xefg`).
+//! Wraps the host DXGI swapchain via `xefgSwapChainD3D12InitFromSwapChainDesc`,
+//! binds the active Intel XeLL context ([`crate::reflex::xell_context`]) for
+//! latency reduction/pacing, and tags depth + motion vectors + camera constants
+//! from [`crate::dlssfg::for_streamline`] before every `IDXGISwapChain::Present`.
+
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+    ID3D12CommandQueue, ID3D12Device,
+};
+use windows::Win32::Graphics::Dxgi::{DXGI_SWAP_CHAIN_DESC1, IDXGIFactory2, IDXGISwapChain3};
+use windows::core::{GUID, Interface};
+
+/// `xefg_swapchain_result_t` success code.
+const XEFG_SUCCESS: i32 = 0;
+
+/// `xefg_swapchain_init_flags_t`.
+const INIT_FLAG_INVERTED_DEPTH: u32 = 1 << 0;
+const INIT_FLAG_JITTERED_MV: u32 = 1 << 4;
+
+/// `xefg_swapchain_resource_type_t`.
+const RES_DEPTH: u32 = 1;
+const RES_MOTION_VECTOR: u32 = 2;
+
+/// `xefg_swapchain_resource_validity_t`.
+const RV_UNTIL_NEXT_PRESENT: u32 = 0;
+
+/// `xefg_swapchain_ui_mode_t`.
+const UI_MODE_AUTO: u32 = 0;
+
+/// `xefg_swapchain_ui_composition_state_t`.
+const UI_COMP_DISABLED: u32 = 0;
+
+const INPUT_STATE: u32 =
+    (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0) as u32;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Xefg2d {
+    x: u32,
+    y: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct XefgProperties {
+    required_descriptor_count: u32,
+    temp_buffer_heap_size: u64,
+    temp_texture_heap_size: u64,
+    constant_buffer_size: u64,
+    max_supported_interpolations: u32,
+}
+
+#[repr(C)]
+struct XefgD3d12InitParams {
+    application_swap_chain: *mut c_void,
+    init_flags: u32,
+    max_interpolated_frames: u32,
+    creation_node_mask: u32,
+    visible_node_mask: u32,
+    temp_buffer_heap: *mut c_void,
+    buffer_heap_offset: u64,
+    temp_texture_heap: *mut c_void,
+    texture_heap_offset: u64,
+    pipeline_library: *mut c_void,
+    ui_mode: u32,
+}
+
+#[repr(C)]
+struct XefgD3d12ResourceData {
+    res_type: u32,
+    validity: u32,
+    resource_base: Xefg2d,
+    resource_size: Xefg2d,
+    resource: *mut c_void,
+    incoming_state: u32,
+}
+
+#[repr(C)]
+struct XefgFrameConstants {
+    view_matrix: [f32; 16],
+    projection_matrix: [f32; 16],
+    jitter_offset_x: f32,
+    jitter_offset_y: f32,
+    motion_vector_scale_x: f32,
+    motion_vector_scale_y: f32,
+    reset_history: u32,
+    frame_render_time: f32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct XefgPresentStatus {
+    frames_presented: u32,
+    frame_gen_result: i32,
+    is_frame_gen_enabled: u32,
+}
+
+struct XefgApi {
+    create_context: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> i32,
+    get_properties: unsafe extern "C" fn(*mut c_void, *mut XefgProperties) -> i32,
+    set_latency_reduction: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
+    init_from_desc: unsafe extern "C" fn(
+        *mut c_void,
+        *mut c_void,
+        *const DXGI_SWAP_CHAIN_DESC1,
+        *const c_void,
+        *mut c_void,
+        *mut c_void,
+        *const XefgD3d12InitParams,
+    ) -> i32,
+    get_swap_chain_ptr: unsafe extern "C" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+    tag_constants: unsafe extern "C" fn(*mut c_void, u32, *const XefgFrameConstants) -> i32,
+    tag_resource: unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *const XefgD3d12ResourceData) -> i32,
+    set_enabled: unsafe extern "C" fn(*mut c_void, u32) -> i32,
+    set_present_id: unsafe extern "C" fn(*mut c_void, u32) -> i32,
+    get_last_present_status: unsafe extern "C" fn(*mut c_void, *mut XefgPresentStatus) -> i32,
+    set_num_interpolated: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+    set_ui_comp_state: Option<unsafe extern "C" fn(*mut c_void, u32) -> i32>,
+}
+
+struct XefgState {
+    context: usize,
+    max_interpolated: u32,
+    current_interpolated: u32,
+    enabled: bool,
+    previous_sizes: Option<[[u32; 2]; 3]>,
+    kept: Vec<Box<dyn std::any::Any + Send>>,
+    last_present: Option<std::time::Instant>,
+    logged_first_tag: bool,
+    logged_first_gen: bool,
+    frame_counter: u32,
+}
+
+static API: OnceLock<Result<XefgApi, String>> = OnceLock::new();
+static STATE: Mutex<Option<XefgState>> = Mutex::new(None);
+static LIVE: AtomicBool = AtomicBool::new(false);
+static SHOWN_PER_FRAME: AtomicU32 = AtomicU32::new(1);
+static ERRORS_LOGGED: AtomicU64 = AtomicU64::new(0);
+
+/// Returns true when the user requested Intel XeFG via `LARP_FRAME_GENERATOR=xefg`
+/// or `LARP_FG_BACKEND=xefg`.
+pub fn wanted() -> bool {
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    *WANTED.get_or_init(|| {
+        let is_xefg = |var: &str| {
+            std::env::var(var)
+                .ok()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("xefg"))
+        };
+        is_xefg("LARP_FRAME_GENERATOR") || is_xefg("LARP_FG_BACKEND")
+    })
+}
+
+/// True once the XeFG proxy swap chain is active.
+pub(crate) fn live() -> bool {
+    LIVE.load(Relaxed)
+}
+
+/// Number of frames shown per title present (for the FPS overlay).
+pub fn shown_per_frame() -> u32 {
+    SHOWN_PER_FRAME.load(Relaxed).max(1)
+}
+
+fn load_api() -> Result<XefgApi, String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(p) = std::env::var("LARP_XEFG_PATH") {
+        let p = p.trim();
+        if !p.is_empty() {
+            if p.to_ascii_lowercase().ends_with(".dll") {
+                candidates.push(p.to_owned());
+            } else {
+                candidates.push(format!(r"{}\libxess_fg.dll", p.trim_end_matches(['\\', '/'])));
+            }
+        }
+    }
+    if let Ok(p) = std::env::var("LARP_XESS_PATH") {
+        let p = p.trim();
+        if !p.is_empty() {
+            candidates.push(format!(r"{}\libxess_fg.dll", p.trim_end_matches(['\\', '/'])));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("xess").join("libxess_fg.dll").to_string_lossy().into_owned());
+        candidates.push(dir.join("libxess_fg.dll").to_string_lossy().into_owned());
+    }
+    candidates.push("libxess_fg.dll".to_owned());
+
+    let mut module = std::ptr::null_mut();
+    let mut loaded_from = String::new();
+    for path in &candidates {
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: NUL-terminated path passed to LoadLibraryW.
+        let m = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if !m.is_null() {
+            module = m;
+            loaded_from = path.clone();
+            break;
+        }
+    }
+    if module.is_null() {
+        return Err("libxess_fg.dll not found (run linux/setup.sh or set LARP_XESS_PATH)".into());
+    }
+
+    // SAFETY: loaded module and NUL-terminated C symbol names from `xefg_swapchain.h` / `xefg_swapchain_d3d12.h`.
+    unsafe {
+        let req = |sym: &std::ffi::CStr| {
+            GetProcAddress(module, sym.as_ptr().cast())
+                .ok_or_else(|| format!("libxess_fg.dll missing {}", sym.to_string_lossy()))
+        };
+        let opt = |sym: &std::ffi::CStr| GetProcAddress(module, sym.as_ptr().cast());
+
+        let api = XefgApi {
+            create_context: std::mem::transmute(req(c"xefgSwapChainD3D12CreateContext")?),
+            get_properties: std::mem::transmute(req(c"xefgSwapChainGetProperties")?),
+            set_latency_reduction: opt(c"xefgSwapChainSetLatencyReduction").map(|p| std::mem::transmute(p)),
+            init_from_desc: std::mem::transmute(req(c"xefgSwapChainD3D12InitFromSwapChainDesc")?),
+            get_swap_chain_ptr: std::mem::transmute(req(c"xefgSwapChainD3D12GetSwapChainPtr")?),
+            tag_constants: std::mem::transmute(req(c"xefgSwapChainTagFrameConstants")?),
+            tag_resource: std::mem::transmute(req(c"xefgSwapChainD3D12TagFrameResource")?),
+            set_enabled: std::mem::transmute(req(c"xefgSwapChainSetEnabled")?),
+            set_present_id: std::mem::transmute(req(c"xefgSwapChainSetPresentId")?),
+            get_last_present_status: std::mem::transmute(req(c"xefgSwapChainGetLastPresentStatus")?),
+            set_num_interpolated: opt(c"xefgSwapChainSetNumInterpolatedFrames").map(|p| std::mem::transmute(p)),
+            set_ui_comp_state: opt(c"xefgSwapChainSetUiCompositionState").map(|p| std::mem::transmute(p)),
+        };
+        tracing::info!(path = %loaded_from, "XeFG: loaded Intel XeSS Frame Generation library");
+        Ok(api)
+    }
+}
+
+/// Creates a XeFG-wrapped DXGI swap chain when `wanted()` is true.
+/// Returns `None` on failure so `host.rs` falls back cleanly to the normal swap chain.
+pub(crate) fn create_swap_chain(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    factory: &IDXGIFactory2,
+    hwnd: HWND,
+    desc: &DXGI_SWAP_CHAIN_DESC1,
+) -> Option<IDXGISwapChain3> {
+    if !wanted() {
+        return None;
+    }
+    let api = match API.get_or_init(load_api) {
+        Ok(api) => api,
+        Err(why) => {
+            tracing::warn!("XeFG: unavailable ({why}); falling back to standard swap chain");
+            return None;
+        }
+    };
+
+    let mut context: *mut c_void = std::ptr::null_mut();
+    // SAFETY: live ID3D12Device and valid out-pointer.
+    let res = unsafe { (api.create_context)(device.as_raw(), &mut context) };
+    if res != XEFG_SUCCESS || context.is_null() {
+        tracing::warn!(res, "XeFG: xefgSwapChainD3D12CreateContext failed; falling back");
+        return None;
+    }
+
+    let mut props = XefgProperties::default();
+    // SAFETY: live XeFG context and valid out-struct.
+    let prop_res = unsafe { (api.get_properties)(context, &mut props) };
+    let max_supported = if prop_res == XEFG_SUCCESS && props.max_supported_interpolations > 0 {
+        props.max_supported_interpolations
+    } else {
+        1
+    };
+
+    if let (Some(set_ll), Some(xell_ctx)) = (api.set_latency_reduction, crate::reflex::xell_context()) {
+        // SAFETY: live XeFG context and live XeLL context.
+        let ll_res = unsafe { set_ll(context, xell_ctx) };
+        tracing::info!(ll_res, "XeFG: bound Intel XeLL latency reduction context");
+    }
+
+    let init_params = XefgD3d12InitParams {
+        application_swap_chain: std::ptr::null_mut(),
+        init_flags: INIT_FLAG_INVERTED_DEPTH | INIT_FLAG_JITTERED_MV,
+        max_interpolated_frames: max_supported,
+        creation_node_mask: 0,
+        visible_node_mask: 0,
+        temp_buffer_heap: std::ptr::null_mut(),
+        buffer_heap_offset: 0,
+        temp_texture_heap: std::ptr::null_mut(),
+        texture_heap_offset: 0,
+        pipeline_library: std::ptr::null_mut(),
+        ui_mode: UI_MODE_AUTO,
+    };
+
+    // SAFETY: live XeFG context, HWND, swap chain desc, command queue, DXGI factory, and init params.
+    let init_res = unsafe {
+        (api.init_from_desc)(
+            context,
+            hwnd.0,
+            desc,
+            std::ptr::null(),
+            queue.as_raw(),
+            factory.as_raw(),
+            &init_params,
+        )
+    };
+    if init_res != XEFG_SUCCESS {
+        tracing::warn!(init_res, "XeFG: xefgSwapChainD3D12InitFromSwapChainDesc failed; falling back");
+        return None;
+    }
+
+    if let Some(set_ui) = api.set_ui_comp_state {
+        // SAFETY: live initialized XeFG context.
+        let _ = unsafe { set_ui(context, UI_COMP_DISABLED) };
+    }
+
+    let mut sc_raw: *mut c_void = std::ptr::null_mut();
+    // SAFETY: live initialized XeFG context requesting IDXGISwapChain3 interface.
+    let ptr_res = unsafe { (api.get_swap_chain_ptr)(context, &IDXGISwapChain3::IID, &mut sc_raw) };
+    if ptr_res != XEFG_SUCCESS || sc_raw.is_null() {
+        tracing::warn!(ptr_res, "XeFG: xefgSwapChainD3D12GetSwapChainPtr failed; falling back");
+        return None;
+    }
+    // SAFETY: `xefgSwapChainD3D12GetSwapChainPtr` returns an owned AddRef'd COM pointer matching `IDXGISwapChain3`.
+    let swap_chain = unsafe { IDXGISwapChain3::from_raw(sc_raw) };
+
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(XefgState {
+        context: context as usize,
+        max_interpolated: max_supported,
+        current_interpolated: max_supported,
+        enabled: false,
+        previous_sizes: None,
+        kept: Vec::new(),
+        last_present: None,
+        logged_first_tag: false,
+        logged_first_gen: false,
+        frame_counter: 0,
+    });
+    LIVE.store(true, Relaxed);
+    tracing::info!(
+        max_interpolated = max_supported,
+        max_multiplier = max_supported + 1,
+        "XeFG: proxy swap chain initialized"
+    );
+    Some(swap_chain)
+}
+
+/// Tags frame constants + depth/motion vectors and updates XeFG enabled state before Present.
+pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+    if !live() {
+        return;
+    }
+    let Some(Ok(api)) = API.get() else { return };
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+
+    let wanted_each = crate::dlssfg::asked_count();
+    let inputs = crate::dlssfg::for_streamline(wanted_each != 0);
+    let previous_sizes = st.previous_sizes.take();
+    let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
+
+    st.frame_counter = st.frame_counter.wrapping_add(1).max(1);
+    let present_id = if frame != 0 { frame as u32 } else { st.frame_counter };
+
+    let now = std::time::Instant::now();
+    let frame_ms = st
+        .last_present
+        .replace(now)
+        .map_or(16.667, |prev| (now.duration_since(prev).as_secs_f32() * 1000.0).clamp(1.0, 200.0));
+
+    let ctx = st.context as *mut c_void;
+    let mut tagged = false;
+
+    if let Some(f) = inputs {
+        let sl_const = f.constants(previous_sizes != sizes);
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ];
+        let mut proj = [0.0f32; 16];
+        for r in 0..4 {
+            for c in 0..4 {
+                proj[r * 4 + c] = sl_const.camera_view_to_clip[r][c];
+            }
+        }
+        let constants = XefgFrameConstants {
+            view_matrix: identity,
+            projection_matrix: proj,
+            jitter_offset_x: sl_const.jitter_offset[0],
+            jitter_offset_y: sl_const.jitter_offset[1],
+            motion_vector_scale_x: sl_const.mvec_scale[0],
+            motion_vector_scale_y: sl_const.mvec_scale[1],
+            reset_history: u32::from(sl_const.reset != 0),
+            frame_render_time: frame_ms,
+        };
+        let depth_res = XefgD3d12ResourceData {
+            res_type: RES_DEPTH,
+            validity: RV_UNTIL_NEXT_PRESENT,
+            resource_base: Xefg2d { x: 0, y: 0 },
+            resource_size: Xefg2d { x: f.render[0], y: f.render[1] },
+            resource: f.depth.as_raw(),
+            incoming_state: INPUT_STATE,
+        };
+        let mv_res = XefgD3d12ResourceData {
+            res_type: RES_MOTION_VECTOR,
+            validity: RV_UNTIL_NEXT_PRESENT,
+            resource_base: Xefg2d { x: 0, y: 0 },
+            resource_size: Xefg2d { x: f.vectors_size[0], y: f.vectors_size[1] },
+            resource: f.vectors.as_raw(),
+            incoming_state: INPUT_STATE,
+        };
+
+        // SAFETY: live XeFG context, valid frame constants and live D3D12 textures in INPUT_STATE.
+        unsafe {
+            let c_res = (api.tag_constants)(ctx, present_id, &constants);
+            let d_res = (api.tag_resource)(ctx, std::ptr::null_mut(), present_id, &depth_res);
+            let m_res = (api.tag_resource)(ctx, std::ptr::null_mut(), present_id, &mv_res);
+            if c_res == XEFG_SUCCESS && d_res == XEFG_SUCCESS && m_res == XEFG_SUCCESS {
+                tagged = true;
+                if !st.logged_first_tag {
+                    st.logged_first_tag = true;
+                    tracing::info!(
+                        render = ?f.render,
+                        motion_vectors = ?f.vectors_size,
+                        back_buffer = ?size,
+                        "XeFG: frame inputs accepted"
+                    );
+                }
+            } else if ERRORS_LOGGED.fetch_add(1, Relaxed) < 5 {
+                tracing::warn!(c_res, d_res, m_res, "XeFG: tagging frame inputs failed");
+            }
+        }
+
+        st.kept.push(f.keep);
+        if st.kept.len() > 4 {
+            st.kept.remove(0);
+        }
+    }
+
+    let want_on = tagged && wanted_each != 0;
+    if want_on {
+        let clamped = wanted_each.clamp(1, st.max_interpolated);
+        if clamped != st.current_interpolated
+            && let Some(set_num) = api.set_num_interpolated
+        {
+            // SAFETY: live XeFG context and clamped count in 1..=max_interpolated.
+            if unsafe { set_num(ctx, clamped) } == XEFG_SUCCESS {
+                st.current_interpolated = clamped;
+            }
+        }
+    }
+    if want_on != st.enabled {
+        // SAFETY: live XeFG context.
+        let en_res = unsafe { (api.set_enabled)(ctx, u32::from(want_on)) };
+        if en_res == XEFG_SUCCESS {
+            st.enabled = want_on;
+        }
+    }
+    // SAFETY: live XeFG context.
+    let _ = unsafe { (api.set_present_id)(ctx, present_id) };
+    if tagged && st.enabled {
+        st.previous_sizes = sizes;
+    }
+}
+
+/// Reads last present status after `IDXGISwapChain::Present` for overlay FPS accounting.
+pub(crate) fn after_present() {
+    if !live() {
+        return;
+    }
+    let Some(Ok(api)) = API.get() else { return };
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+
+    let mut status = XefgPresentStatus::default();
+    // SAFETY: live XeFG context and valid out-struct.
+    if unsafe { (api.get_last_present_status)(st.context as *mut c_void, &mut status) } == XEFG_SUCCESS {
+        let shown = if status.is_frame_gen_enabled != 0 && status.frames_presented > 1 {
+            status.frames_presented
+        } else {
+            1
+        };
+        SHOWN_PER_FRAME.store(shown, Relaxed);
+        if shown > 1 && !st.logged_first_gen {
+            st.logged_first_gen = true;
+            tracing::info!(
+                frames_presented = status.frames_presented,
+                "XeFG: frame generation active"
+            );
+        }
+    }
+}
+
+/// Disables XeFG before swap chain resize.
+pub(crate) fn resizing() {
+    if !live() {
+        return;
+    }
+    let Some(Ok(api)) = API.get() else { return };
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+    if st.enabled {
+        // SAFETY: live XeFG context.
+        let _ = unsafe { (api.set_enabled)(st.context as *mut c_void, 0) };
+        st.enabled = false;
+    }
+    st.previous_sizes = None;
+    SHOWN_PER_FRAME.store(1, Relaxed);
+}

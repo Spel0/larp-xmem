@@ -29,7 +29,13 @@ CONFIG_PATH = Path(
 RESOLUTIONS = ["3440x1440", "2560x1440", "1920x1080", "3840x2160", "5120x1440", "1664x936"]
 UPSCALERS = ["fsr", "dlss", "none"]
 SCALES = ["quality", "balanced", "performance", "native"]
-FG_MODES = ["2x", "off"]
+FG_MODES = ["2x", "3x", "4x", "off"]
+FG_GENERATORS = [
+    ("Auto (FSR / DLSS)", "auto"),
+    ("FSR (AMD)", "fsr"),
+    ("XeFG (Intel)", "xefg"),
+    ("DLSS (NVIDIA)", "dlss"),
+]
 FRAME_CAPS = [
     ("Uncapped", ""),
     ("30 fps", "30"),
@@ -1160,7 +1166,16 @@ def run_gui() -> int:
             self.fg_cb.addItems(FG_MODES)
             self.fg_cb.setCurrentText(self.cfg.frame_gen)
             self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
-            g_disp.add("Frame Generation", "2x FSR/DLSS frame generation (doubles displayed smoothness).", self.fg_cb)
+            g_disp.add("Frame Generation", "FSR / XeFG / DLSS frame generation (doubles displayed smoothness).", self.fg_cb)
+
+            self.fg_gen_cb = ComboBox()
+            for lbl, val in FG_GENERATORS:
+                self.fg_gen_cb.addItem(lbl, val)
+            gen_val = self.cfg.frame_generator or "auto"
+            gen_idx = next((i for i, (_, v) in enumerate(FG_GENERATORS) if v == gen_val), 0)
+            self.fg_gen_cb.setCurrentIndex(gen_idx)
+            self.fg_gen_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("Frame Generator", "FSR (default on AMD), Intel XeFG (with XeLL), or NVIDIA DLSS.", self.fg_gen_cb)
 
             self.fsr_fg_ver_cb = ComboBox()
             for lbl, val in FSR_FG_VERSIONS:
@@ -1605,7 +1620,11 @@ def run_gui() -> int:
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.fsr4_int8 = self.fsr4_int8_cb.isChecked()
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
-            self.cfg.frame_generator = "dlss" if self.cfg.upscaler == "dlss" else "fsr"
+            gen_choice = str(self.fg_gen_cb.currentData() or "auto")
+            if gen_choice == "auto":
+                self.cfg.frame_generator = "dlss" if self.cfg.upscaler == "dlss" else "fsr"
+            else:
+                self.cfg.frame_generator = gen_choice
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
