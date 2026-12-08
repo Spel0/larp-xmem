@@ -1,11 +1,16 @@
 //! XStore as an offline console answers it: the game's own licence is
-//! local and active (a full, owned game); the user owns no add-ons; what
-//! needs the store service (catalog, consumables, purchase and update
-//! pages, collection ids, update checks) fails with the documented store
-//! network error.
+//! local and active (a full, owned game); durable add-ons default to
+//! unowned unless configured via `LARP_OWNED_DURABLES` or the F10 menu's
+//! DLC page; what needs the store service (catalog, consumables, purchase
+//! and update pages, collection ids, update checks) fails with the
+//! documented store network error.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
+use std::sync::Mutex;
+use std::sync::OnceLock;
+#[cfg(not(test))]
+use std::sync::atomic::AtomicU8;
 
 use super::xasync::{self, AsyncBlock, E_ILLEGAL_METHOD_CALL};
 use super::xgameruntime::{
@@ -141,18 +146,239 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+/// The store's IDs of the two durable add-ons the F10 menu names.
+pub(crate) const ULTIMATE_EDITION_ID: &str = "9PN4LLBR8RCH";
+pub(crate) const VICE_CITY_PACK_ID: &str = "9PLVSSH8849X";
+
+/// One of the two named durable add-ons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dlc {
+    UltimateEdition,
+    ViceCityPack,
+}
+
+impl Dlc {
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Dlc::UltimateEdition => ULTIMATE_EDITION_ID,
+            Dlc::ViceCityPack => VICE_CITY_PACK_ID,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Dlc::UltimateEdition => "Ultimate Edition Upgrade",
+            Dlc::ViceCityPack => "Vice City Pack",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Dlc::UltimateEdition => 0,
+            Dlc::ViceCityPack => 1,
+        }
+    }
+}
+
+const DLC_UNSET: u8 = 0;
+const DLC_OFF: u8 = 1;
+const DLC_ON: u8 = 2;
+#[cfg(not(test))]
+static DLC_OVERRIDE: [AtomicU8; 2] = [AtomicU8::new(DLC_UNSET), AtomicU8::new(DLC_UNSET)];
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DLC_OVERRIDE: std::cell::Cell<[u8; 2]> = const { std::cell::Cell::new([DLC_UNSET; 2]) };
+}
+
+/// What the F10 menu (or the settings file) says about `dlc`, over the
+/// launcher's allowlist: `None` follows `LARP_OWNED_DURABLES`/`settings.ini`.
+pub(crate) fn set_dlc(dlc: Dlc, on: Option<bool>) {
+    let value = match on {
+        Some(true) => DLC_ON,
+        Some(false) => DLC_OFF,
+        None => DLC_UNSET,
+    };
+    #[cfg(test)]
+    TEST_DLC_OVERRIDE.with(|cell| {
+        let mut values = cell.get();
+        values[dlc.index()] = value;
+        cell.set(values);
+    });
+    #[cfg(not(test))]
+    DLC_OVERRIDE[dlc.index()].store(value, std::sync::atomic::Ordering::Release);
+    let state = match on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "launcher default",
+    };
+    if on.is_some() {
+        tracing::info!(dlc = dlc.label(), state, "store: DLC allowlist changed");
+    } else {
+        tracing::debug!(dlc = dlc.label(), state, "store: DLC allowlist changed");
+    }
+}
+
+fn dlc_override(dlc: Dlc) -> Option<bool> {
+    #[cfg(test)]
+    let value = TEST_DLC_OVERRIDE.with(|cell| cell.get()[dlc.index()]);
+    #[cfg(not(test))]
+    let value = DLC_OVERRIDE[dlc.index()].load(std::sync::atomic::Ordering::Acquire);
+    match value {
+        DLC_ON => Some(true),
+        DLC_OFF => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the launcher's allowlist (`LARP_OWNED_DURABLES`, or its
+/// `LARP_OWNED`/`VICTORY_OWNED_DURABLES` fallbacks) names `dlc`.
+pub(crate) fn env_owns(dlc: Dlc) -> bool {
+    owned_durables().iter().any(|id| id.eq_ignore_ascii_case(dlc.id()))
+}
+
+/// A line for the F10 menu: what the allowlist answers for `dlc`.
+pub(crate) fn dlc_status(dlc: Dlc) -> String {
+    match (dlc_override(dlc), env_owns(dlc)) {
+        (Some(true), _) | (None, true) => format!("{}: on (offline allowlist)", dlc.label()),
+        (Some(false), _) | (None, false) => format!("{}: off (offline allowlist)", dlc.label()),
+    }
+}
+
+/// Parses a comma- or whitespace-separated list of ASCII alphanumeric Xbox
+/// Store durable IDs. Empty values and `none`/`off`/`false`/`0` disable durable
+/// grants; invalid tokens are logged and skipped.
+fn parse_owned_durables(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("false")
+        || trimmed == "0"
+    {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    for token in trimmed.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        if token.is_empty() {
+            continue;
+        }
+        if !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            tracing::warn!(token, "store: ignoring invalid owned durable id");
+            continue;
+        }
+        if !ids
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(token))
+        {
+            ids.push(token.to_ascii_uppercase());
+        }
+    }
+    ids
+}
+
+/// Resolves configured durables from `LARP_OWNED_DURABLES`, falling back to
+/// `LARP_OWNED` (upstream name) and then `VICTORY_OWNED_DURABLES` only when
+/// earlier variables are unset.
+fn resolve_owned_durables(
+    larp_durables: Option<&str>,
+    larp_owned: Option<&str>,
+    victory: Option<&str>,
+) -> Vec<String> {
+    let raw = larp_durables.or(larp_owned).or(victory).unwrap_or_default();
+    parse_owned_durables(raw)
+}
+
+/// Configured durable store IDs (`LARP_OWNED_DURABLES`, falling back to
+/// `LARP_OWNED` and `VICTORY_OWNED_DURABLES`).
+fn owned_durables() -> &'static [String] {
+    static OWNED: OnceLock<Vec<String>> = OnceLock::new();
+    OWNED.get_or_init(|| {
+        let larp_durables = std::env::var("LARP_OWNED_DURABLES").ok();
+        let larp_owned = std::env::var("LARP_OWNED").ok();
+        let victory = std::env::var("VICTORY_OWNED_DURABLES").ok();
+        let ids = resolve_owned_durables(
+            larp_durables.as_deref(),
+            larp_owned.as_deref(),
+            victory.as_deref(),
+        );
+        if !ids.is_empty() {
+            tracing::info!(?ids, "store: configured owned durables");
+        }
+        ids
+    })
+}
+
+fn is_durable_owned(store_id: Option<&str>, owned_ids: &[String]) -> bool {
+    let Some(id) = store_id else {
+        return false;
+    };
+    // The F10 menu's choice, or the settings file's, is the answer for the
+    // two named add-ons; anything else follows the launcher's list.
+    if let Some(dlc) = [Dlc::UltimateEdition, Dlc::ViceCityPack]
+        .into_iter()
+        .find(|dlc| id.eq_ignore_ascii_case(dlc.id()))
+    {
+        return dlc_override(dlc).unwrap_or_else(|| owned_ids.iter().any(|owned| id.eq_ignore_ascii_case(owned)));
+    }
+    owned_ids.iter().any(|owned| id.eq_ignore_ascii_case(owned))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_OWNED_DURABLES: std::cell::RefCell<Option<Vec<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Logs the first observation of each `(store_id, owned)` pair at info level
+/// (bounded) so release logs confirm what the title queried without spamming;
+/// repeat observations log at debug level.
+fn log_durable_query(store_id: Option<&str>, owned: bool) {
+    const MAX_LOGGED: usize = 64;
+    static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+    let display_id = store_id.unwrap_or("<null>");
+    let first = {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() < MAX_LOGGED
+            && !seen
+                .iter()
+                .any(|(id, was_owned)| *was_owned == owned && id == display_id)
+        {
+            seen.push((display_id.to_owned(), owned));
+            true
+        } else {
+            false
+        }
+    };
+    if first {
+        tracing::info!(store_id = display_id, owned, "store: durable license query");
+    } else {
+        tracing::debug!(store_id = display_id, owned, "store: durable license query");
+    }
+}
+
+/// Durables are unowned unless their store ID is listed in `LARP_OWNED_DURABLES`
+/// or the F10 menu's DLC page allows them.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        store_id = text(store_id).unwrap_or_default(),
-        "store: durable not owned"
-    );
-    license_for(false, block)
+    let id = text(store_id);
+    #[cfg(test)]
+    let owned = TEST_OWNED_DURABLES.with(|cell| {
+        if let Some(ids) = cell.borrow().as_deref() {
+            is_durable_owned(id.as_deref(), ids)
+        } else {
+            is_durable_owned(id.as_deref(), owned_durables())
+        }
+    });
+    #[cfg(not(test))]
+    let owned = is_durable_owned(id.as_deref(), owned_durables());
+    log_durable_query(id.as_deref(), owned);
+    license_for(owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
@@ -410,3 +636,175 @@ static VTABLE: Methods<76> = Methods([
     missing::<74> as *const (),              // 0x250
     product_page_ui_async as *const (),      // 0x258
 ]);
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{CStr, c_char, c_void};
+
+    use super::*;
+    use crate::modules::xgameruntime::QueryApiImpl;
+
+    struct TestDurablesGuard;
+
+    impl TestDurablesGuard {
+        fn set(ids: Vec<String>) -> Self {
+            TEST_OWNED_DURABLES.with(|cell| {
+                *cell.borrow_mut() = Some(ids);
+            });
+            Self
+        }
+    }
+
+    impl Drop for TestDurablesGuard {
+        fn drop(&mut self) {
+            TEST_OWNED_DURABLES.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+    }
+
+    fn blank_block() -> AsyncBlock {
+        AsyncBlock {
+            queue: std::ptr::null(),
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        }
+    }
+
+    fn query_durable_via_vtable(obj: This, ctx: Handle, store_id: *const c_char) -> bool {
+        // SAFETY: `obj` is our static `OBJECT` whose vtable layout is `VTABLE`.
+        let vtable = unsafe { *(obj as *const *const *const ()) };
+        let acquire: extern "system" fn(This, Handle, *const c_char, *mut AsyncBlock) -> HRESULT =
+            unsafe { std::mem::transmute(*vtable.add(71)) };
+        let get_result: extern "system" fn(This, *mut AsyncBlock, *mut Handle) -> HRESULT =
+            unsafe { std::mem::transmute(*vtable.add(72)) };
+        let is_valid: extern "system" fn(This, Handle) -> bool =
+            unsafe { std::mem::transmute(*vtable.add(22)) };
+
+        let mut block = blank_block();
+        assert_eq!(acquire(obj, ctx, store_id, &mut block), S_OK);
+        let mut lic: Handle = std::ptr::null();
+        assert_eq!(get_result(obj, &mut block, &mut lic), S_OK);
+        assert!(!lic.is_null());
+        is_valid(obj, lic)
+    }
+
+    fn durable_object_and_context() -> (This, Handle) {
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        assert_eq!(QueryApiImpl(&PROVIDER, &DURABLES_IID, &mut raw), S_OK);
+        assert!(!raw.is_null());
+        let obj = raw as This;
+        let mut ctx: Handle = std::ptr::null();
+        assert_eq!(create_context(obj, std::ptr::null(), &mut ctx), S_OK);
+        (obj, ctx)
+    }
+
+    #[test]
+    fn parse_owned_durables_handles_disabled_and_lists() {
+        assert!(parse_owned_durables("").is_empty());
+        assert!(parse_owned_durables("   ").is_empty());
+        assert!(parse_owned_durables("none").is_empty());
+        assert!(parse_owned_durables("NONE").is_empty());
+        assert!(parse_owned_durables("Off").is_empty());
+        assert!(parse_owned_durables("false").is_empty());
+        assert!(parse_owned_durables("0").is_empty());
+
+        assert_eq!(
+            parse_owned_durables("9PN4LLBR8RCH, 9PLVSSH8849X"),
+            vec!["9PN4LLBR8RCH", "9PLVSSH8849X"]
+        );
+        assert_eq!(
+            parse_owned_durables("  9pn4llbr8rch   9PLVSSH8849X, 9PN4LLBR8RCH , "),
+            vec!["9PN4LLBR8RCH", "9PLVSSH8849X"]
+        );
+        // Non-ASCII and punctuation tokens are skipped.
+        assert_eq!(
+            parse_owned_durables("9PN4LLBR8RCH, bad;id, é9, \u{FFFD}, 9PLVSSH8849X"),
+            vec!["9PN4LLBR8RCH", "9PLVSSH8849X"]
+        );
+        assert!(parse_owned_durables("bad;id, 9PN-1").is_empty());
+    }
+
+    #[test]
+    fn resolve_owned_durables_respects_larp_precedence() {
+        assert_eq!(
+            resolve_owned_durables(None, None, Some("9PN4LLBR8RCH")),
+            vec!["9PN4LLBR8RCH"]
+        );
+        assert_eq!(
+            resolve_owned_durables(None, Some("9PLVSSH8849X"), Some("9PN4LLBR8RCH")),
+            vec!["9PLVSSH8849X"]
+        );
+        assert!(resolve_owned_durables(Some("none"), Some("9PLVSSH8849X"), Some("9PN4LLBR8RCH")).is_empty());
+        assert!(resolve_owned_durables(Some(""), None, Some("9PN4LLBR8RCH")).is_empty());
+        assert_eq!(
+            resolve_owned_durables(Some("9PLVSSH8849X"), Some("9ABC12345678"), Some("9PN4LLBR8RCH")),
+            vec!["9PLVSSH8849X"]
+        );
+    }
+
+    #[test]
+    fn dlc_override_wins_over_the_launcher_allowlist() {
+        let id = Some(ULTIMATE_EDITION_ID);
+        assert!(!is_durable_owned(id, &[]));
+
+        set_dlc(Dlc::UltimateEdition, Some(true));
+        assert!(is_durable_owned(id, &[]));
+        assert!(dlc_status(Dlc::UltimateEdition).contains("on"));
+
+        set_dlc(Dlc::UltimateEdition, Some(false));
+        assert!(!is_durable_owned(id, &[ULTIMATE_EDITION_ID.to_owned()]));
+        assert!(dlc_status(Dlc::UltimateEdition).contains("off"));
+
+        set_dlc(Dlc::UltimateEdition, None);
+        assert!(is_durable_owned(id, &[ULTIMATE_EDITION_ID.to_owned()]));
+        set_dlc(Dlc::UltimateEdition, None);
+    }
+
+    #[test]
+    fn default_durables_are_unowned_and_store_is_offline() {
+        let _guard = TestDurablesGuard::set(Vec::new());
+        let (obj, ctx) = durable_object_and_context();
+
+        // Game license is active.
+        let mut gl_block = blank_block();
+        assert_eq!(game_license_async(obj, ctx, &mut gl_block), S_OK);
+        let mut gl = std::mem::MaybeUninit::<GameLicense>::zeroed();
+        assert_eq!(game_license_result(obj, &mut gl_block, gl.as_mut_ptr()), S_OK);
+        // SAFETY: `game_license_result` returned `S_OK` and initialized `gl`.
+        let gl = unsafe { gl.assume_init() };
+        assert!(gl.is_active);
+        assert!(!gl.is_trial);
+
+        // Online store calls fail with NETWORK_ERROR.
+        let mut off_block = blank_block();
+        assert_eq!(associated_products_async(obj, ctx, 0, 10, &mut off_block), S_OK);
+        assert_eq!(status(obj, &mut off_block), NETWORK_ERROR);
+
+        // With no configured durables, all durable IDs are invalid.
+        assert!(!query_durable_via_vtable(obj, ctx, c"9XYZ".as_ptr()));
+        assert!(!query_durable_via_vtable(obj, ctx, c"9PN4LLBR8RCH".as_ptr()));
+        assert!(!query_durable_via_vtable(obj, ctx, c"9PLVSSH8849X".as_ptr()));
+    }
+
+    #[test]
+    fn configured_durables_return_valid_licenses() {
+        let _guard = TestDurablesGuard::set(parse_owned_durables("9PN4LLBR8RCH, 9PLVSSH8849X"));
+        let (obj, ctx) = durable_object_and_context();
+
+        assert!(!query_durable_via_vtable(obj, ctx, c"9XYZ".as_ptr()));
+        assert!(query_durable_via_vtable(obj, ctx, c"9PN4LLBR8RCH".as_ptr()));
+        assert!(query_durable_via_vtable(obj, ctx, c"9PLVSSH8849X".as_ptr()));
+        assert!(query_durable_via_vtable(obj, ctx, c"9pn4llbr8rch".as_ptr()));
+        assert!(query_durable_via_vtable(obj, ctx, c"9PlVsSh8849x".as_ptr()));
+
+        // Null, empty, whitespace-padded, and malformed UTF-8 IDs stay invalid.
+        assert!(!query_durable_via_vtable(obj, ctx, std::ptr::null()));
+        assert!(!query_durable_via_vtable(obj, ctx, c"".as_ptr()));
+        let padded = CStr::from_bytes_with_nul(b" 9PN4LLBR8RCH \0").unwrap();
+        assert!(!query_durable_via_vtable(obj, ctx, padded.as_ptr()));
+        let bad_utf8 = CStr::from_bytes_with_nul(b"9PN4LLBR8RCH\xff\0").unwrap();
+        assert!(!query_durable_via_vtable(obj, ctx, bad_utf8.as_ptr()));
+    }
+}

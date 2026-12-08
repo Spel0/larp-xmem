@@ -99,6 +99,13 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_PERF_OVERLAY` | `mini` or `small` (small panel); `1`, `medium` or any other value (medium panel); `0`, `off` or blank (no panel) | off | Shows the performance panel (frame rate/time and the layer's counters) from the start; `F9` toggles it in game. Case and surrounding spaces are ignored. Set, it fixes the `F10` menu's start panel row. |
 | `LARP_STRETCH` | `0`, `1` | `0` (off) | `1` stretches the picture to the window instead of keeping its aspect with black letter/pillar-box bars on non-16:9 windows. |
 
+### Store, DLC & Licences
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `LARP_OWNED_DURABLES` | Comma- or whitespace-separated Xbox Store IDs, or `none`/`off`/`false`/`0` | unset (none) | Offline durable allowlist: each listed add-on's `XStoreLicenseForDurablesAsync` returns a valid licence, so the title treats it as owned. The two named add-ons are `9PN4LLBR8RCH` (Ultimate Edition Upgrade) and `9PLVSSH8849X` (Vice City Pack); the `F10` menu's **DLC** page toggles the same two, and its choice wins over this list for them. Set before the title's content starts. |
+| `LARP_OWNED` | As `LARP_OWNED_DURABLES` | unset | Earlier name of the allowlist; used only when `LARP_OWNED_DURABLES` is unset. |
+| `VICTORY_OWNED_DURABLES` | As `LARP_OWNED_DURABLES` | unset | Upstream name of the allowlist; used only when both larp names are unset. |
+
 ### Audio
 | Variable | Values | Default | Description |
 |---|---|---|---|
