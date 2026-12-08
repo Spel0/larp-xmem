@@ -9047,14 +9047,14 @@ impl Host {
             MIPS_SPENT_US.store(0, Ordering::Relaxed);
         }
         let already_us = if pace { MIPS_SPENT_US.load(Ordering::Relaxed) } else { 0 };
-        if pace && already_us >= 6_000 {
+        if pace && already_us >= 2_500 {
             return;
         }
         let mut ops = crate::mips::take();
         if ops.is_empty() {
             return;
         }
-        let budget_us: u64 = if ops.len() > 256 { 16_000 } else { 6_000 };
+        let budget_us: u64 = if ops.len() > 512 { 5_000 } else { 2_500 };
         let start = std::time::Instant::now();
         let mut cut = ops.len();
         let _zone = larp_tracy::zone!("mips: the handles' copies");
@@ -9208,15 +9208,15 @@ impl Host {
             crate::mips::put_back(rest);
         }
         drop(ops);
-        if pace {
-            MIPS_SPENT_US.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-        }
         for (handle, _) in shows {
             let slots = crate::texevents::slots_showing(handle);
             crate::mips::remade(slots.len() as u64);
             for slot in slots {
                 crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
             }
+        }
+        if pace {
+            MIPS_SPENT_US.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
     }
 

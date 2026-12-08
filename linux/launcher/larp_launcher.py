@@ -439,10 +439,15 @@ def run_selftest() -> int:
         )
         assert name == "MyGame"
         assert len(updated) == 1
+        assert steam_shortcut.is_in_steam(fake_exe, td_p / "run.sh", home=td_p) is True
         parsed = steam_shortcut.parse_shortcuts_vdf((fake_cfg / "shortcuts.vdf").read_bytes())
         assert len(parsed) == 1 and parsed[0]["appid"] == appid
         assert (fake_cfg / "grid" / f"{appid}_icon.png").is_file()
         assert (fake_cfg / "grid" / f"{appid}_hero.png").is_file()
+        rem_name, rem_updated = steam_shortcut.remove_from_steam(fake_exe, td_p / "run.sh", home=td_p)
+        assert rem_name == "MyGame" and len(rem_updated) == 1
+        assert steam_shortcut.is_in_steam(fake_exe, td_p / "run.sh", home=td_p) is False
+        assert not (fake_cfg / "grid" / f"{appid}_icon.png").exists()
     print("larp_launcher selftest: OK")
     return 0
 
@@ -961,6 +966,10 @@ def run_gui() -> int:
             actions.setSpacing(12)
             self.play_btn = PlayStopButton()
             self.play_btn.clicked.connect(self._on_play_clicked)
+            self.add_steam_btn = QPushButton("Add to Steam")
+            self.add_steam_btn.setObjectName("ghost")
+            self.add_steam_btn.setToolTip("Add a non-Steam shortcut with artwork from the selected game folder.")
+            self.add_steam_btn.clicked.connect(self._add_to_steam)
             self.setup_btn = QPushButton("Run Setup")
             self.setup_btn.setObjectName("ghost")
             self.setup_btn.clicked.connect(self._run_setup)
@@ -969,6 +978,7 @@ def run_gui() -> int:
             self.update_btn.setVisible(False)
             self.update_btn.clicked.connect(self._install_update)
             actions.addWidget(self.play_btn)
+            actions.addWidget(self.add_steam_btn)
             actions.addWidget(self.setup_btn)
             actions.addWidget(self.update_btn)
             actions.addStretch(1)
@@ -1163,11 +1173,12 @@ def run_gui() -> int:
             self.repair_btn.clicked.connect(self._run_setup)
             save_row.addWidget(self.repair_btn)
 
-            self.steam_btn = QPushButton("Add to Steam")
-            self.steam_btn.setObjectName("ghost")
-            self.steam_btn.setToolTip("Add a non-Steam shortcut with artwork from the selected game folder.")
-            self.steam_btn.clicked.connect(self._add_to_steam)
-            save_row.addWidget(self.steam_btn)
+            self.remove_steam_btn = QPushButton("Remove from Steam")
+            self.remove_steam_btn.setObjectName("ghost")
+            self.remove_steam_btn.setToolTip("Remove the non-Steam shortcut and its grid artwork from Steam.")
+            self.remove_steam_btn.setVisible(False)
+            self.remove_steam_btn.clicked.connect(self._remove_from_steam)
+            save_row.addWidget(self.remove_steam_btn)
             save_row.addStretch(1)
             lv.addLayout(save_row)
 
@@ -1232,10 +1243,25 @@ def run_gui() -> int:
             self._sync_chips()
             self._collect_cfg().save(CONFIG_PATH)
 
+        def _steam_launcher_target(self) -> tuple[Path, Path]:
+            appimage = os.environ.get("APPIMAGE")
+            if appimage and Path(appimage).is_file():
+                launcher_exe = Path(appimage).resolve()
+                return launcher_exe, launcher_exe.parent
+            return (LAUNCH_ROOT / "linux/run.sh").resolve(), LAUNCH_ROOT
+
         def _sync_steam_btn(self) -> None:
+            import steam_shortcut
+
             exe = self.game_edit.text().strip()
             valid = bool(exe) and Path(exe).expanduser().is_file()
-            self.steam_btn.setEnabled(valid)
+            launcher_exe, _ = self._steam_launcher_target()
+            added = valid and steam_shortcut.is_in_steam(Path(exe), launcher_exe)
+            # Play tab: show "Add to Steam" only before it's added (greyed out if no game selected)
+            self.add_steam_btn.setVisible(not added)
+            self.add_steam_btn.setEnabled(valid)
+            # System tab: show "Remove from Steam" only after it's added
+            self.remove_steam_btn.setVisible(added)
 
         def _add_to_steam(self) -> None:
             import steam_shortcut
@@ -1244,13 +1270,7 @@ def run_gui() -> int:
             if not exe_str or not Path(exe_str).expanduser().is_file():
                 return
             self._collect_cfg().save(CONFIG_PATH)
-            appimage = os.environ.get("APPIMAGE")
-            if appimage and Path(appimage).is_file():
-                launcher_exe = Path(appimage).resolve()
-                start_dir = launcher_exe.parent
-            else:
-                launcher_exe = (LAUNCH_ROOT / "linux/run.sh").resolve()
-                start_dir = LAUNCH_ROOT
+            launcher_exe, start_dir = self._steam_launcher_target()
             try:
                 appid, app_name, updated = steam_shortcut.add_to_steam(
                     Path(exe_str), launcher_exe, start_dir
@@ -1258,12 +1278,34 @@ def run_gui() -> int:
             except Exception as e:
                 QMessageBox.warning(self, "Add to Steam", f"Could not add Steam shortcut:\n{e}")
                 return
+            self._sync_steam_btn()
             QMessageBox.information(
                 self,
                 "Added to Steam",
                 f"Added '{app_name}' (AppID {appid}) with game artwork to {len(updated)} Steam profile(s).\n\n"
                 "Restart Steam to see the shortcut and artwork in your Library.",
             )
+
+        def _remove_from_steam(self) -> None:
+            import steam_shortcut
+
+            exe_str = self.game_edit.text().strip()
+            if not exe_str or not Path(exe_str).expanduser().is_file():
+                return
+            launcher_exe, _ = self._steam_launcher_target()
+            try:
+                app_name, updated = steam_shortcut.remove_from_steam(Path(exe_str), launcher_exe)
+            except Exception as e:
+                QMessageBox.warning(self, "Remove from Steam", f"Could not remove Steam shortcut:\n{e}")
+                return
+            self._sync_steam_btn()
+            if updated:
+                QMessageBox.information(
+                    self,
+                    "Removed from Steam",
+                    f"Removed '{app_name}' and its artwork from {len(updated)} Steam profile(s).\n\n"
+                    "Restart Steam for the change to take effect.",
+                )
 
         def _on_game_changed(self, text: str) -> None:
             self.bg.set_game_art(text.strip())

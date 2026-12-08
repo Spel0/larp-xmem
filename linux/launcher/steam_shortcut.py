@@ -245,3 +245,62 @@ def add_to_steam(
         updated.append(cfg_dir)
 
     return appid, app_name, updated
+
+
+def is_in_steam(
+    game_exe: Path,
+    launcher_exe: Path,
+    home: Path | None = None,
+) -> bool:
+    """Returns True if a shortcut for this game/launcher already exists in Steam."""
+    configs = find_steam_userdata_configs(home)
+    if not configs:
+        return False
+    app_name, _ = discover_game_metadata(game_exe)
+    exe_str = f'"{launcher_exe}"'
+    for cfg_dir in configs:
+        vdf_path = cfg_dir / "shortcuts.vdf"
+        if not vdf_path.is_file():
+            continue
+        try:
+            entries = parse_shortcuts_vdf(vdf_path.read_bytes())
+        except Exception:
+            continue
+        for e in entries:
+            if e.get("AppName") == app_name and e.get("Exe") == exe_str:
+                return True
+    return False
+
+
+def remove_from_steam(
+    game_exe: Path,
+    launcher_exe: Path,
+    home: Path | None = None,
+) -> tuple[str, list[Path]]:
+    """Removes the non-Steam shortcut and its copied grid artwork from Steam."""
+    configs = find_steam_userdata_configs(home)
+    if not configs:
+        return "", []
+    app_name, _ = discover_game_metadata(game_exe)
+    exe_str = f'"{launcher_exe}"'
+    appid = compute_shortcut_appid(exe_str, app_name)
+    updated: list[Path] = []
+    for cfg_dir in configs:
+        vdf_path = cfg_dir / "shortcuts.vdf"
+        if not vdf_path.is_file():
+            continue
+        raw = vdf_path.read_bytes()
+        if not raw:
+            continue
+        entries = parse_shortcuts_vdf(raw)
+        kept = [e for e in entries if not (e.get("AppName") == app_name and e.get("Exe") == exe_str)]
+        if len(kept) != len(entries):
+            shutil.copy2(vdf_path, cfg_dir / "shortcuts.vdf.bak")
+            vdf_path.write_bytes(dump_shortcuts_vdf(kept))
+            grid_dir = cfg_dir / "grid"
+            for fname in (f"{appid}_icon.png", f"{appid}p.png", f"{appid}_hero.png", f"{appid}.png", f"{appid}_logo.png"):
+                p = grid_dir / fname
+                if p.is_file():
+                    p.unlink(missing_ok=True)
+            updated.append(cfg_dir)
+    return app_name, updated
