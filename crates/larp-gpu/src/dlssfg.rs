@@ -2718,7 +2718,34 @@ fn pacer() {
             Some(at) => {
                 let now = Instant::now();
                 if at > now {
-                    WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0
+                    // Sleep up to 1.5 ms before the deadline, then cooperatively spin-yield
+                    // for the final sub-1.5 ms window so Wine/OS condvar wakeup jitter
+                    // doesn't delay p.show() by 1-2 ms.
+                    const SPIN_WINDOW: Duration = Duration::from_micros(1500);
+                    let remaining = at - now;
+                    if remaining > SPIN_WINDOW {
+                        WAITING
+                            .wait_timeout(presenting, remaining - SPIN_WINDOW)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0
+                    } else {
+                        drop(presenting);
+                        while Instant::now() < at {
+                            if let Some(we) = wake_event {
+                                // SAFETY: live wake event handle; 0 ms timeout never blocks.
+                                if unsafe { WaitForSingleObject(we, 0) } == WAIT_OBJECT_0 {
+                                    break;
+                                }
+                            }
+                            let left = at.saturating_duration_since(Instant::now());
+                            if left > Duration::from_micros(150) {
+                                std::thread::yield_now();
+                            } else {
+                                core::hint::spin_loop();
+                            }
+                        }
+                        held(&PRESENTING)
+                    }
                 } else {
                     if let Some(p) = presenting.as_mut()
                         && let Some((shown, skipped)) = take_due(&mut p.waiting, now)
