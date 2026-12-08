@@ -178,15 +178,16 @@ PRELOAD_DEFAULT="$(( (CPUS * 3) / 4 ))"
 [[ "$PRELOAD_DEFAULT" -lt 4 ]] && PRELOAD_DEFAULT=4
 [[ "$PRELOAD_DEFAULT" -gt 18 ]] && PRELOAD_DEFAULT=18
 
-DSTORAGE_DEFAULT="$(( (CPUS * 2) / 3 ))"
-[[ "$DSTORAGE_DEFAULT" -lt 4 ]] && DSTORAGE_DEFAULT=4
-[[ "$DSTORAGE_DEFAULT" -gt 16 ]] && DSTORAGE_DEFAULT=16
+DSTORAGE_DEFAULT="$(( CPUS / 3 ))"
+[[ "$DSTORAGE_DEFAULT" -lt 2 ]] && DSTORAGE_DEFAULT=2
+[[ "$DSTORAGE_DEFAULT" -gt 6 ]] && DSTORAGE_DEFAULT=6
 
 export GAMEID="${GAMEID:-umu-default}"
 export PROTONPATH="$PROTON_DIR"
-# Give Wine/PulseAudio on PipeWire a 60 ms audio buffer by default so brief
-# heavy-scene frames (40-60 ms) do not cause audio crackle/underruns.
-export PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-60}"
+# Give Wine/PulseAudio on PipeWire a 90 ms audio buffer and 2048-sample quantum
+# by default so heavy-scene frames (40-70 ms) do not cause audio crackle/underruns.
+export PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-90}"
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-2048/48000}"
 # When LARP_PIPELINE_BLOBS=0 (#732 RADV/RDNA2 workaround), avoid forcing
 # vkd3d-proton's pipeline_library_app_cache unless the user set VKD3D_CONFIG.
 _blobs_lower="${LARP_PIPELINE_BLOBS:-1}"

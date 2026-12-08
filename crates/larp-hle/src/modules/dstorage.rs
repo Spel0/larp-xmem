@@ -555,7 +555,19 @@ fn scheduler() -> Option<&'static Scheduler> {
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(|| {
+                        // Lower bulk decompression priority below normal so
+                        // streaming bursts never starve the real-time audio
+                        // mixer, XMA decoders, or render threads (lowering
+                        // priority is unprivileged on Linux/Wine too).
+                        #[cfg(windows)]
+                        {
+                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                            // SAFETY: sets this worker thread's own priority to THREAD_PRIORITY_BELOW_NORMAL (-1).
+                            unsafe { SetThreadPriority(GetCurrentThread(), -1) };
+                        }
+                        work(scheduler);
+                    })
                     .is_ok()
             })
             .count();

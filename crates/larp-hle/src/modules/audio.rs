@@ -873,7 +873,7 @@ impl Xma {
         });
         slot.state.store(SLOT_ACTIVE, Ordering::Release);
         drop(voice);
-        wake_decoder();
+        wake_decoder(index);
     }
 
     fn disable(&self, index: u32) {
@@ -927,19 +927,27 @@ impl Xma {
         taken.takes += 1;
         taken.partial_takes += u32::from(blocks < size);
         drop(taken);
-        wake_decoder();
+        wake_decoder(index);
     }
 
     /// Fill enabled contexts one block per round, releasing the voice's
     /// lock between blocks. Reuse the worker's list between passes.
+    #[cfg(test)]
     fn pump(&self, busy: &mut Vec<u32>) {
+        self.pump_stripe(0, 1, busy);
+    }
+
+    /// Fill enabled contexts belonging to stripe `stripe` (`index % stride == stripe`).
+    /// Each stripe owns a disjoint subset of `self.slots`, so multiple decoder
+    /// workers run concurrently with zero cross-worker lock contention.
+    fn pump_stripe(&self, stripe: usize, stride: usize, busy: &mut Vec<u32>) {
         if self.array == 0 {
             return;
         }
         let start = Instant::now();
         busy.clear();
-        busy.extend((0..self.slots.len() as u32).filter(|&i| {
-            self.slots[i as usize].state.load(Ordering::Acquire) != SLOT_INACTIVE
+        busy.extend((stripe..self.slots.len()).step_by(stride).filter_map(|i| {
+            (self.slots[i].state.load(Ordering::Acquire) != SLOT_INACTIVE).then_some(i as u32)
         }));
         let mut active = 0;
         let mut first = true;
@@ -1239,48 +1247,89 @@ fn voice_log(xma: &Xma) {
 /// helpers' level it takes its turn again; a user of many cores who
 /// rather keeps the decoder out of the way of everything sets 0. If the
 /// thread does not start, the log says so and there is nothing to wake.
-fn wake_decoder() {
-    static DECODER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
-    static PARKED: AtomicBool = AtomicBool::new(false);
-    static DIRTY: AtomicBool = AtomicBool::new(false);
-    let Some(thread) = DECODER.get_or_init(|| {
+struct DecoderWorker {
+    thread: std::thread::Thread,
+    parked: std::sync::Arc<AtomicBool>,
+    dirty: std::sync::Arc<AtomicBool>,
+}
+
+fn xma_worker_count() -> usize {
+    let default_n = match std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) {
+        0..=3 => 1,
+        4..=7 => 2,
+        _ => 3,
+    };
+    std::env::var("LARP_XMA_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(default_n, |n| n.clamp(1, 4))
+}
+
+/// Starts the striped XMA decoder pool on the first enabled voice, and wakes
+/// the worker owning `index` (`index % workers`). Each worker decodes a
+/// disjoint stripe of voice slots concurrently with zero lock contention.
+/// Thread count is configurable via `LARP_XMA_THREADS=1..=4` (default 3 on
+/// >=8 logical CPUs, 2 on 4-7, 1 on <4); thread priority via
+/// `LARP_XMA_PRIORITY=-2..=2` (default 1, above normal).
+fn wake_decoder(index: u32) {
+    static DECODERS: OnceLock<Vec<DecoderWorker>> = OnceLock::new();
+    let workers = DECODERS.get_or_init(|| {
         let priority = std::env::var("LARP_XMA_PRIORITY")
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())
             .map_or(1, |p| p.clamp(-2, 2));
-        tracing::info!(priority, "XMA decoder: thread (LARP_XMA_PRIORITY)");
-        decoder_thread(std::thread::Builder::new()
-            .name("larp XMA decoder".into())
-            .spawn(move || {
-                #[cfg(windows)]
-                if priority != 0 {
-                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-                    // SAFETY: this thread's own priority.
-                    unsafe { SetThreadPriority(GetCurrentThread(), priority) };
-                }
-                let mut busy = Vec::new();
-                loop {
-                    DIRTY.store(false, Ordering::SeqCst);
-                    #[cfg(feature = "diagnostics")]
-                    voice_log(&xma());
-                    xma().pump(&mut busy);
-                    if DIRTY.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    PARKED.store(true, Ordering::SeqCst);
-                    if !DIRTY.load(Ordering::SeqCst) {
-                        // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
-                        std::thread::park_timeout(std::time::Duration::from_millis(2));
-                    }
-                    PARKED.store(false, Ordering::Release);
-                }
-            }))
-    }) else {
+        let count = xma_worker_count();
+        tracing::info!(threads = count, priority, "XMA decoder: worker pool (LARP_XMA_THREADS, LARP_XMA_PRIORITY)");
+        let mut list = Vec::with_capacity(count);
+        for stripe in 0..count {
+            let parked = std::sync::Arc::new(AtomicBool::new(false));
+            let dirty = std::sync::Arc::new(AtomicBool::new(false));
+            let p_flag = std::sync::Arc::clone(&parked);
+            let d_flag = std::sync::Arc::clone(&dirty);
+            let spawned = decoder_thread(
+                std::thread::Builder::new()
+                    .name(format!("larp XMA decoder {stripe}"))
+                    .spawn(move || {
+                        #[cfg(windows)]
+                        if priority != 0 {
+                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                            // SAFETY: this thread's own priority.
+                            unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                        }
+                        let mut busy = Vec::new();
+                        loop {
+                            d_flag.store(false, Ordering::SeqCst);
+                            #[cfg(feature = "diagnostics")]
+                            if stripe == 0 {
+                                voice_log(&xma());
+                            }
+                            xma().pump_stripe(stripe, count, &mut busy);
+                            if d_flag.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            p_flag.store(true, Ordering::SeqCst);
+                            if !d_flag.load(Ordering::SeqCst) {
+                                // A 256-byte output block lasts 2.7 ms at 48 kHz mono;
+                                // 1 ms fallback keeps rings topped up under heavy voice bursts.
+                                std::thread::park_timeout(std::time::Duration::from_millis(1));
+                            }
+                            p_flag.store(false, Ordering::Release);
+                        }
+                    }),
+            );
+            if let Some(thread) = spawned {
+                list.push(DecoderWorker { thread, parked, dirty });
+            }
+        }
+        list
+    });
+    if workers.is_empty() {
         return;
-    };
-    DIRTY.store(true, Ordering::SeqCst);
-    if PARKED.load(Ordering::SeqCst) && PARKED.swap(false, Ordering::AcqRel) {
-        thread.unpark();
+    }
+    let w = &workers[(index as usize) % workers.len()];
+    w.dirty.store(true, Ordering::SeqCst);
+    if w.parked.load(Ordering::SeqCst) && w.parked.swap(false, Ordering::AcqRel) {
+        w.thread.unpark();
     }
 }
 
