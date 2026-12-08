@@ -27,17 +27,6 @@ use windows::core::Interface;
 
 static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-<<<<<<< HEAD
-/// Whether HDR10 output was opted in via `LARP_HDR=1|on|true|auto`.
-pub fn hdr_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        match std::env::var("LARP_HDR").or_else(|_| std::env::var("DARNER_HDR")) {
-            Ok(v) => asked_on(&v),
-            Err(_) => false,
-        }
-    })
-=======
 /// What the settings ask of HDR10 output: 0 nothing, 1 off, 2 on.
 static HDR_ASKED: AtomicU8 = AtomicU8::new(0);
 /// The paper white the settings ask for, as an `f32`'s bits; 0 nothing.
@@ -126,7 +115,6 @@ pub fn hdr_enabled() -> bool {
             || std::env::var("DARNER_HDR").is_ok_and(|v| asked_on(&v))
     });
     hdr_wanted(HDR_ASKED.load(Ordering::Relaxed), env_on)
->>>>>>> 88772eb8 (feat(settings): film grain, lens flares, HDR and motion blur switches in F10 and settings.ini (Cache: NONE))
 }
 
 /// Whether a `LARP_HDR` value asks for HDR10: `1`, `on`, `true`, `yes`, or
@@ -234,14 +222,11 @@ pub fn hdr_active() -> bool {
     HDR_ACTIVE.load(Ordering::Relaxed)
 }
 
-<<<<<<< HEAD
 /// Peak luminance (in nits) reported to the title and FSR frame generation.
 pub(crate) fn title_peak() -> f32 {
     display_info().map_or(1000.0, |i| i[1]).clamp(1.0, 10_000.0)
 }
 
-/// SDR UI paper white brightness in nits on an HDR10 output (`LARP_HDR_PAPER_WHITE`, 80..=500, default 150).
-=======
 /// The paper white a `LARP_HDR_PAPER_WHITE` value gives: 150 for none or
 /// one that is not a number, else the number within 80..=500.
 fn env_paper_white(value: Option<&str>) -> f32 {
@@ -254,7 +239,6 @@ fn env_paper_white(value: Option<&str>) -> f32 {
 
 /// SDR UI paper white brightness in nits on an HDR10 output: the settings'
 /// `hdr_paper_white` row, else `LARP_HDR_PAPER_WHITE` (80..=500), else 150.
->>>>>>> 88772eb8 (feat(settings): film grain, lens flares, HDR and motion blur switches in F10 and settings.ini (Cache: NONE))
 pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();
     let env = || {
