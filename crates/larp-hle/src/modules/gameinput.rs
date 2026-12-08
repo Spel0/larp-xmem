@@ -42,6 +42,9 @@ pub fn playstation_pad_present() -> bool {
 
 /// Whether PlayStation capacitive touchpad world-map navigation should keep
 /// the `mapmouse` camera hooks installed even under `LARP_CONTROLS=pad`.
+/// (The hooks now install in every input mode, so this is kept for callers
+/// that gate map input themselves.)
+#[allow(dead_code)]
 pub(crate) fn playstation_touchpad_map_enabled() -> bool {
     playstation::touchpad_map_enabled()
 }
