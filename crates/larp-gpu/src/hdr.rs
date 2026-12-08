@@ -18,20 +18,25 @@ use windows::core::Interface;
 
 static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether HDR10 output was opted in via `LARP_HDR=1`.
+/// Whether HDR10 output was opted in via `LARP_HDR=1|on|true|auto`.
 pub fn hdr_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_HDR").is_ok_and(|v| asked_on(&v))
-            || std::env::var("DARNER_HDR").is_ok_and(|v| asked_on(&v))
+        match std::env::var("LARP_HDR").or_else(|_| std::env::var("DARNER_HDR")) {
+            Ok(v) => asked_on(&v),
+            Err(_) => false,
+        }
     })
 }
 
-/// Whether a `LARP_HDR` value asks for HDR10: `1`, the spaces around it
-/// left out (a cmd line's `set LARP_HDR=1 && ...` leaves `1 `, which kept
-/// HDR off with nothing said), as `LARP_HDR_PAPER_WHITE` is read.
+/// Whether a `LARP_HDR` value asks for HDR10: `1`, `on`, `true`, `yes`, or
+/// `auto` (the spaces around it left out, as `set LARP_HDR=1 && ...` in cmd
+/// leaves `1 `). `0` / `off` / `false` / `no` disable HDR.
 fn asked_on(value: &str) -> bool {
-    value.trim() == "1"
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "on" | "true" | "yes" | "auto"
+    )
 }
 
 #[cfg(test)]
@@ -41,10 +46,10 @@ mod tests {
     #[test]
     fn hdr_is_asked_for_by_1_with_spaces_around_it() {
         // `set LARP_HDR=1 && larp.exe ...` in cmd leaves `1 `.
-        for v in ["1", "1 ", " 1", "\t1\r\n"] {
+        for v in ["1", "1 ", " 1", "\t1\r\n", "on", "ON", "auto", "true"] {
             assert!(asked_on(v), "{v:?} asks for HDR");
         }
-        for v in ["", "0", " 0 ", "10", "on"] {
+        for v in ["", "0", " 0 ", "10", "off", "false"] {
             assert!(!asked_on(v), "{v:?} does not");
         }
     }
@@ -53,6 +58,11 @@ mod tests {
 /// Whether the swap chain is currently presenting in HDR10 (PQ / BT.2020).
 pub fn hdr_active() -> bool {
     HDR_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Peak luminance (in nits) reported to the title and FSR frame generation.
+pub(crate) fn title_peak() -> f32 {
+    display_info().map_or(1000.0, |i| i[1]).clamp(1.0, 10_000.0)
 }
 
 /// SDR UI paper white brightness in nits on an HDR10 output (`LARP_HDR_PAPER_WHITE`, 80..=500, default 150).
@@ -70,12 +80,31 @@ pub fn paper_white() -> f32 {
 }
 
 fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
+    // SAFETY: DXGI factory/adapter/output enumeration; returns the first
+    // HDR10-capable output across all adapters (multi-GPU / multi-monitor
+    // safe), or the primary output if none reports PQ/BT.2020.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let output = adapter.EnumOutputs(0).ok()?;
-        let output6: IDXGIOutput6 = output.cast().ok()?;
-        output6.GetDesc1().ok()
+        let mut fallback: Option<DXGI_OUTPUT_DESC1> = None;
+        let mut a = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            a += 1;
+            let mut o = 0u32;
+            while let Ok(output) = adapter.EnumOutputs(o) {
+                o += 1;
+                if let Ok(output6) = output.cast::<IDXGIOutput6>()
+                    && let Ok(desc) = output6.GetDesc1()
+                {
+                    if desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+                        return Some(desc);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(desc);
+                    }
+                }
+            }
+        }
+        fallback
     }
 }
 

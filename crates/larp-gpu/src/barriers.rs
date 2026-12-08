@@ -1132,6 +1132,30 @@ fn is_compute_list(list7: &ID3D12GraphicsCommandList7) -> bool {
     unsafe { list7.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE }
 }
 
+const SYNC_DRAW: u32 = 0x2;
+const SYNC_INDEX_INPUT: u32 = 0x4;
+const ACCESS_INDEX_BUFFER: u32 = 0x4;
+const SYNC_TRIGGERS_PFP: u32 = SYNC_ALL | SYNC_DRAW | SYNC_INDEX_INPUT | SYNC_EXECUTE_INDIRECT;
+const PFP_SYNC_GLOBAL: Global = Global {
+    sync: [SYNC_INDEX_INPUT, SYNC_INDEX_INPUT],
+    access: [ACCESS_INDEX_BUFFER, ACCESS_INDEX_BUFFER],
+};
+
+/// `LARP_BARRIER_PFP_SYNC=1`: opt-in RDNA2 (GFX10.3) Mesa 26.3+ RADV
+/// workaround. Mesa 26.3 removed unconditional `PFP_SYNC_ME` from GFX10 cache
+/// flushes unless `dstStageMask` includes a PFP-consuming stage (`INDEX_INPUT`,
+/// `DRAW_INDIRECT`, etc.). Off by default; zero cost when unset.
+pub(crate) fn pfp_sync() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_BARRIER_PFP_SYNC").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("barriers: RDNA2 Mesa 26.3+ PFP_SYNC_ME workaround enabled (LARP_BARRIER_PFP_SYNC=1)");
+        }
+        on
+    })
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
@@ -1149,6 +1173,36 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
                 st.extend(textures.iter().copied().map(sanitize_texture_for_compute));
                 record_raw(list7, sg, st);
             });
+        });
+        return;
+    }
+    if pfp_sync() {
+        thread_local! {
+            static PFP_GLOBALS: std::cell::RefCell<Vec<Global>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        PFP_GLOBALS.with_borrow_mut(|pg| {
+            pg.clear();
+            let mut has_pfp = false;
+            for &g in globals {
+                if (g.sync[1] & SYNC_TRIGGERS_PFP) != 0 {
+                    has_pfp = true;
+                }
+                pg.push(g);
+            }
+            if !has_pfp {
+                if let Some(last) = pg.iter_mut().rev().find(|g| g.sync[1] != SYNC_NONE && (g.sync[1] & SYNC_SPLIT) == 0) {
+                    last.sync[1] |= SYNC_INDEX_INPUT;
+                    last.access[1] |= ACCESS_INDEX_BUFFER;
+                } else {
+                    pg.push(PFP_SYNC_GLOBAL);
+                }
+            }
+            record_raw(list7, pg, textures);
+            // Layout-changing or large (>64) texture barrier batches can split
+            // in vkd3d-proton; append a trailing PFP_SYNC_GLOBAL on DIRECT.
+            if textures.len() > 64 || textures.iter().any(|t| t.layout[0] != t.layout[1]) {
+                record_raw(list7, &[PFP_SYNC_GLOBAL], &[]);
+            }
         });
         return;
     }

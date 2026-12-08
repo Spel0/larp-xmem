@@ -307,10 +307,7 @@ class LauncherConfig:
             env["PROTONPATH"] = self.proton_path
         env["LARP_RESOLUTION"] = self.resolution or "1920x1080"
         env["LARP_DISPLAY_MODE"] = self.display_mode or "borderless"
-        if self.hdr and self.hdr != "auto":
-            env["LARP_HDR"] = self.hdr
-        else:
-            env.pop("LARP_HDR", None)
+        env["LARP_HDR"] = self.hdr or "auto"
         env["LARP_UPSCALER"] = self.upscaler
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
         env["LARP_FRAME_GENERATION"] = self.frame_gen

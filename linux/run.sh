@@ -266,6 +266,32 @@ case "$GPU_VENDOR" in
       export LARP_UPSCALER="${LARP_UPSCALER:-fsr}"
       export LARP_UPSCALER_SCALE="${LARP_UPSCALER_SCALE:-balanced}"
     fi
+    # AMD RDNA 2 (GFX10.3) auto-workarounds under RADV:
+    # - LARP_RT_COPY_SRV=1 fixes corrupted host RT position copies on RDNA 2.
+    # - LARP_BARRIER_PFP_SYNC=1 prevents progressive corruption on Mesa 26.3+ RADV.
+    _is_rdna2=0
+    for _dev in /sys/class/drm/card*/device; do
+      [[ -r "$_dev/vendor" && -r "$_dev/device" ]] || continue
+      [[ "$(cat "$_dev/vendor" 2>/dev/null)" == "0x1002" ]] || continue
+      _did="$(cat "$_dev/device" 2>/dev/null)"
+      _did="${_did,,}"
+      case "$_did" in
+        0x73a*|0x73b*|0x73c*|0x73d*|0x73e*|0x73f*|0x163f|0x1681|0x164d|0x1506|0x164e)
+          _is_rdna2=1
+          break
+          ;;
+      esac
+    done
+    if [[ "$_is_rdna2" -eq 1 ]]; then
+      export LARP_RT_COPY_SRV="${LARP_RT_COPY_SRV:-1}"
+      if [[ -z "${LARP_BARRIER_PFP_SYNC:-}" ]]; then
+        _radv_so="$(ldconfig -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/{print $NF; exit}')"
+        [[ -z "$_radv_so" && -f /usr/lib/libvulkan_radeon.so ]] && _radv_so=/usr/lib/libvulkan_radeon.so
+        if [[ -n "$_radv_so" ]] && grep -aoE 'Mesa (26\.[3-9]|2[7-9]\.|[3-9][0-9]\.)' "$_radv_so" >/dev/null 2>&1; then
+          export LARP_BARRIER_PFP_SYNC=1
+        fi
+      fi
+    fi
     ;;
 esac
 
