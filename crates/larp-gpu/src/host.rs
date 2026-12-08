@@ -9057,10 +9057,10 @@ impl Host {
             // the handle's entry: it is the entry from here on, before the
             // handle's slots are made again below.
             crate::texevents::handle_sent(*handle, hosted);
+            // A loaded handle's upload is on the queue ahead of anything
+            // sent from here on (`crate::mips::level_image`).
+            crate::mips::sent(*handle);
         }
-        // A loaded handle's upload is on the queue ahead of anything
-        // sent from here on (`crate::mips::level_image`).
-        crate::mips::sent_batch(&shows);
         keep_small(number, (lease, list), Vec::new());
         if pre.is_none() {
             self.card_sent(crate::queues::GRAPHICS);
