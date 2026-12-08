@@ -184,6 +184,9 @@ DSTORAGE_DEFAULT="$(( (CPUS * 2) / 3 ))"
 
 export GAMEID="${GAMEID:-umu-default}"
 export PROTONPATH="$PROTON_DIR"
+# Give Wine/PulseAudio on PipeWire a 60 ms audio buffer by default so brief
+# heavy-scene frames (40-60 ms) do not cause audio crackle/underruns.
+export PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-60}"
 # When LARP_PIPELINE_BLOBS=0 (#732 RADV/RDNA2 workaround), avoid forcing
 # vkd3d-proton's pipeline_library_app_cache unless the user set VKD3D_CONFIG.
 _blobs_lower="${LARP_PIPELINE_BLOBS:-1}"
