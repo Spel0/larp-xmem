@@ -73,6 +73,28 @@ HDR_MODES = [
     ("On (HDR10)", "on"),
     ("Off (SDR)", "off"),
 ]
+CONSOLE_PROFILES = [
+    ("Xbox Series X", "series-x"),
+    ("Xbox Series S", "series-s"),
+]
+MIP_BIAS_MODES = [
+    ("Off (Default)", ""),
+    ("Soft (Recommended)", "auto-soft"),
+    ("Sharp", "auto"),
+]
+SHARPENING_MODES = [
+    ("Off", ""),
+    ("0.1", "0.1"),
+    ("0.2", "0.2"),
+    ("0.3", "0.3"),
+    ("0.4 (Recommended)", "0.4"),
+    ("0.5", "0.5"),
+    ("0.6", "0.6"),
+    ("0.7", "0.7"),
+    ("0.8", "0.8"),
+    ("0.9", "0.9"),
+    ("1.0", "1"),
+]
 ULTRAWIDE_HUD_MODES = [
     ("On (Recommended)", "1"),
     ("Off (16:9 Box)", "0"),
@@ -316,10 +338,13 @@ class LauncherConfig:
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
     fsr4_model: str = ""
+    mip_bias: str = ""
+    sharpening: str = ""
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
     frame_rate: str = ""
+    console: str = "series-x"
     texture_detail: str = "full"
     stream_budget: str = "auto"
     prompts: str = "auto"
@@ -389,12 +414,16 @@ class LauncherConfig:
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         legacy_int8 = raw.pop("LARP_FSR4_INT8", "") == "1"
         cfg.fsr4_model = raw.pop("LARP_FSR4_MODEL", "").strip().lower() or ("int8" if legacy_int8 else "")
+        cfg.mip_bias = raw.pop("LARP_MIP_BIAS", "").strip().lower()
+        sharp_raw = raw.pop("LARP_SHARPENING", "").strip().lower()
+        cfg.sharpening = "" if sharp_raw in ("", "off", "0", "0.0") else sharp_raw
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
         if cfg.fsr_fg_version.lower() == "default":
             cfg.fsr_fg_version = ""
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
+        cfg.console = raw.pop("LARP_CONSOLE", "").strip().lower() or "series-x"
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
         cfg.prompts = raw.pop("LARP_PROMPTS", "") or "auto"
@@ -430,6 +459,14 @@ class LauncherConfig:
             env["LARP_FSR4_MODEL"] = self.fsr4_model
         else:
             env.pop("LARP_FSR4_MODEL", None)
+        if self.mip_bias and self.upscaler != "off":
+            env["LARP_MIP_BIAS"] = self.mip_bias
+        else:
+            env.pop("LARP_MIP_BIAS", None)
+        if self.sharpening and self.upscaler != "off":
+            env["LARP_SHARPENING"] = self.sharpening
+        else:
+            env.pop("LARP_SHARPENING", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
         if self.fsr_fg_version and self.fsr_fg_version != "default":
@@ -440,6 +477,10 @@ class LauncherConfig:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
             env.pop("LARP_FRAME_RATE", None)
+        if self.console == "series-s":
+            env["LARP_CONSOLE"] = "series-s"
+        else:
+            env.pop("LARP_CONSOLE", None)
         if self.texture_detail and self.texture_detail != "full":
             env["LARP_TEXTURE_DETAIL"] = self.texture_detail
         else:
@@ -1307,6 +1348,40 @@ def run_gui() -> int:
             self.fsr4_model_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fsr4_model_row = self.g_up.add("FSR Version", "Choose FSR 4 precision model or FSR 3.1.", self.fsr4_model_cb)
 
+            self.mip_bias_cb = ComboBox()
+            for lbl, val in MIP_BIAS_MODES:
+                self.mip_bias_cb.addItem(lbl, val)
+            if self.cfg.mip_bias and all(v != self.cfg.mip_bias for _, v in MIP_BIAS_MODES):
+                self.mip_bias_cb.addItem(f"Custom ({self.cfg.mip_bias})", self.cfg.mip_bias)
+            mb_idx = next(
+                (i for i in range(self.mip_bias_cb.count()) if self.mip_bias_cb.itemData(i) == self.cfg.mip_bias),
+                0,
+            )
+            self.mip_bias_cb.setCurrentIndex(mb_idx)
+            self.mip_bias_cb.currentIndexChanged.connect(self._on_setting_changed)
+            self.mip_bias_row = self.g_up.add(
+                "Texture Sharpness",
+                "Keeps roads, signs, and textures crisp while upscaling. Use Soft if fences shimmer.",
+                self.mip_bias_cb,
+            )
+
+            self.sharp_cb = ComboBox()
+            for lbl, val in SHARPENING_MODES:
+                self.sharp_cb.addItem(lbl, val)
+            if self.cfg.sharpening and all(v != self.cfg.sharpening for _, v in SHARPENING_MODES):
+                self.sharp_cb.addItem(self.cfg.sharpening, self.cfg.sharpening)
+            sh_idx = next(
+                (i for i in range(self.sharp_cb.count()) if self.sharp_cb.itemData(i) == self.cfg.sharpening),
+                0,
+            )
+            self.sharp_cb.setCurrentIndex(sh_idx)
+            self.sharp_cb.currentIndexChanged.connect(self._on_setting_changed)
+            self.sharp_row = self.g_up.add(
+                "Upscaler Sharpening",
+                "Built-in FSR/DLSS sharpening (0.2–0.4 is ideal; also adjustable live in F10).",
+                self.sharp_cb,
+            )
+
             self._fg_gen_options = fg_generator_options(self.gpu_arch)
             self.fg_gen_cb = ComboBox()
             for lbl, val in self._fg_gen_options:
@@ -1339,6 +1414,14 @@ def run_gui() -> int:
 
             # Card 4: Quality & Controls
             g_qual = group(gv, "Quality & Controls")
+            self.console_cb = ComboBox()
+            for lbl, val in CONSOLE_PROFILES:
+                self.console_cb.addItem(lbl, val)
+            c_idx = next((i for i, (_, v) in enumerate(CONSOLE_PROFILES) if v == self.cfg.console), 0)
+            self.console_cb.setCurrentIndex(c_idx)
+            self.console_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_qual.add("Console Profile", "Series X (full RT & ultrawide HUD) or Series S (lighter RT/VRAM).", self.console_cb)
+
             self.tex_cb = ComboBox()
             self.tex_cb.addItems(TEX_DETAILS)
             self.tex_cb.setCurrentText(self.cfg.texture_detail)
@@ -1571,7 +1654,8 @@ def run_gui() -> int:
 
         def _sync_contextual_visibility(self) -> None:
             if hasattr(self, "uw_section") and hasattr(self, "res_cb"):
-                self.uw_section.setVisible(is_ultrawide_resolution(self.res_cb.currentText().strip()))
+                is_series_s = hasattr(self, "console_cb") and str(self.console_cb.currentData() or "series-x") == "series-s"
+                self.uw_section.setVisible(is_ultrawide_resolution(self.res_cb.currentText().strip()) and not is_series_s)
             if not hasattr(self, "g_up"):
                 return
             upscaler = str(self.up_cb.currentData() or "fsr").strip().lower()
@@ -1590,6 +1674,8 @@ def run_gui() -> int:
             effective_gen = ("dlss" if upscaler == "dlss" else "fsr") if fg_gen == "auto" else fg_gen
             self.g_up.set_row_visible(self.scale_row, upscaler != "off")
             self.g_up.set_row_visible(self.fsr4_model_row, upscaler == "fsr" and bool(self._fsr4_options))
+            self.g_up.set_row_visible(self.mip_bias_row, upscaler != "off")
+            self.g_up.set_row_visible(self.sharp_row, upscaler != "off")
             self.g_up.set_row_visible(self.fg_gen_row, True)
             self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
 
@@ -1748,6 +1834,8 @@ def run_gui() -> int:
             self.cfg.upscaler = str(self.up_cb.currentData() or "fsr").strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.fsr4_model = str(self.fsr4_model_cb.currentData() or "") if self._fsr4_options else ""
+            self.cfg.mip_bias = str(self.mip_bias_cb.currentData() or "")
+            self.cfg.sharpening = str(self.sharp_cb.currentData() or "")
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             gen_choice = str(self.fg_gen_cb.currentData() or "auto")
             if gen_choice == "auto":
@@ -1756,6 +1844,7 @@ def run_gui() -> int:
                 self.cfg.frame_generator = gen_choice
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
+            self.cfg.console = str(self.console_cb.currentData() or "series-x")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             self.cfg.prompts = str(self.prompts_cb.currentData() or "auto")

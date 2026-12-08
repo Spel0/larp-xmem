@@ -2914,7 +2914,7 @@ pub(crate) struct ForStreamline {
     pub vectors_size: [u32; 2],
     projection: StreamlineProjection,
     jitter: [f32; 2],
-    vectors_scale: [f32; 2],
+    pub(crate) vectors_scale: [f32; 2],
     reset: bool,
     depth_inverted: bool,
     vectors_jittered: bool,

@@ -12,8 +12,8 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-    ID3D12CommandQueue, ID3D12Device,
+    D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, ID3D12CommandQueue, ID3D12Device, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::{DXGI_SWAP_CHAIN_DESC1, IDXGIFactory2, IDXGISwapChain3};
 use windows::core::{GUID, Interface};
@@ -26,6 +26,7 @@ const INIT_FLAG_INVERTED_DEPTH: u32 = 1 << 0;
 const INIT_FLAG_JITTERED_MV: u32 = 1 << 4;
 
 /// `xefg_swapchain_resource_type_t`.
+const RES_HUDLESS_COLOR: u32 = 0;
 const RES_DEPTH: u32 = 1;
 const RES_MOTION_VECTOR: u32 = 2;
 
@@ -37,6 +38,7 @@ const UI_MODE_AUTO: u32 = 0;
 
 /// `xefg_swapchain_ui_composition_state_t`.
 const UI_COMP_DISABLED: u32 = 0;
+const UI_COMP_ENABLED: u32 = 1;
 
 const INPUT_STATE: u32 =
     (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0) as u32;
@@ -131,11 +133,13 @@ struct XefgState {
     max_interpolated: u32,
     current_interpolated: u32,
     enabled: bool,
+    ui_comp_enabled: bool,
     previous_sizes: Option<[[u32; 2]; 3]>,
     kept: Vec<Box<dyn std::any::Any + Send>>,
     last_present: Option<std::time::Instant>,
     logged_first_tag: bool,
     logged_first_gen: bool,
+    logged_hudless: bool,
     frame_counter: u32,
 }
 
@@ -335,11 +339,13 @@ pub(crate) fn create_swap_chain(
         max_interpolated: max_supported,
         current_interpolated: max_supported,
         enabled: false,
+        ui_comp_enabled: false,
         previous_sizes: None,
         kept: Vec::new(),
         last_present: None,
         logged_first_tag: false,
         logged_first_gen: false,
+        logged_hudless: false,
         frame_counter: 0,
     });
     LIVE.store(true, Relaxed);
@@ -351,8 +357,13 @@ pub(crate) fn create_swap_chain(
     Some(swap_chain)
 }
 
-/// Tags frame constants + depth/motion vectors and updates XeFG enabled state before Present.
-pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+/// Tags frame constants + depth/motion vectors (+ optional HUD-less color)
+/// and updates XeFG enabled state before Present.
+pub(crate) fn before_present(
+    frame: u64,
+    size: [u32; 2],
+    hudless: Option<(&ID3D12Resource, [u32; 2])>,
+) {
     if !live() {
         return;
     }
@@ -376,6 +387,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
 
     let ctx = st.context as *mut c_void;
     let mut tagged = false;
+    let mut hudless_tagged = false;
 
     if let Some(f) = inputs {
         let sl_const = f.constants(previous_sizes != sizes);
@@ -391,13 +403,16 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
                 proj[r * 4 + c] = sl_const.camera_view_to_clip[r][c];
             }
         }
+        // XeFG without USE_NDC_VELOCITY expects pixel-space motion vector scales
+        // (raw `f.vectors_scale`, NOT divided by `vectors_size` as Streamline does).
+        let mv_scale = |v: f32| if v == 0.0 { 1.0 } else { v };
         let constants = XefgFrameConstants {
             view_matrix: identity,
             projection_matrix: proj,
             jitter_offset_x: sl_const.jitter_offset[0],
             jitter_offset_y: sl_const.jitter_offset[1],
-            motion_vector_scale_x: sl_const.mvec_scale[0],
-            motion_vector_scale_y: sl_const.mvec_scale[1],
+            motion_vector_scale_x: mv_scale(f.vectors_scale[0]),
+            motion_vector_scale_y: mv_scale(f.vectors_scale[1]),
             reset_history: u32::from(sl_const.reset != 0),
             frame_render_time: frame_ms,
         };
@@ -425,11 +440,29 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             let m_res = (api.tag_resource)(ctx, std::ptr::null_mut(), present_id, &mv_res);
             if c_res == XEFG_SUCCESS && d_res == XEFG_SUCCESS && m_res == XEFG_SUCCESS {
                 tagged = true;
+                if let Some((hudless_tex, h_size)) = hudless {
+                    let h_res_data = XefgD3d12ResourceData {
+                        res_type: RES_HUDLESS_COLOR,
+                        validity: RV_UNTIL_NEXT_PRESENT,
+                        resource_base: Xefg2d { x: 0, y: 0 },
+                        resource_size: Xefg2d { x: h_size[0], y: h_size[1] },
+                        resource: hudless_tex.as_raw(),
+                        incoming_state: D3D12_RESOURCE_STATE_COMMON.0 as u32,
+                    };
+                    if (api.tag_resource)(ctx, std::ptr::null_mut(), present_id, &h_res_data) == XEFG_SUCCESS {
+                        hudless_tagged = true;
+                        if !st.logged_hudless {
+                            st.logged_hudless = true;
+                            tracing::info!(hudless = ?h_size, "XeFG: HUD-less UI composition active");
+                        }
+                    }
+                }
                 if !st.logged_first_tag {
                     st.logged_first_tag = true;
                     tracing::info!(
                         render = ?f.render,
                         motion_vectors = ?f.vectors_size,
+                        mv_scale = ?[constants.motion_vector_scale_x, constants.motion_vector_scale_y],
                         back_buffer = ?size,
                         "XeFG: frame inputs accepted"
                     );
@@ -442,6 +475,16 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         st.kept.push(f.keep);
         if st.kept.len() > 4 {
             st.kept.remove(0);
+        }
+    }
+
+    if let Some(set_ui) = api.set_ui_comp_state
+        && hudless_tagged != st.ui_comp_enabled
+    {
+        let desired = if hudless_tagged { UI_COMP_ENABLED } else { UI_COMP_DISABLED };
+        // SAFETY: live XeFG context.
+        if unsafe { set_ui(ctx, desired) } == XEFG_SUCCESS {
+            st.ui_comp_enabled = hudless_tagged;
         }
     }
 

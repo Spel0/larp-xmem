@@ -354,6 +354,11 @@ RUN_ARGS=("run" "$GAME_EXE_WIN")
 if [[ "$DRY_RUN" -eq 0 ]]; then
   RUN_ARGS+=("--execute")
 fi
+case "${LARP_CONSOLE:-}" in
+  series-s|series-x)
+    RUN_ARGS+=("--console" "$LARP_CONSOLE")
+    ;;
+esac
 RUN_ARGS+=("${PASS_ARGS[@]}")
 
 if [[ "$PRINT_ENV" -eq 1 ]]; then
