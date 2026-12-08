@@ -65,6 +65,16 @@ set -eu
 root="$(cd "$(dirname "$0")" && pwd)"
 export LARP_LAUNCH_ROOT="$root/usr"
 export LARP_VERSION="@VERSION@"
+case "${1:-}" in
+  --play|--run)
+    shift
+    exec "$root/usr/linux/run.sh" "$@"
+    ;;
+  --setup)
+    shift
+    exec "$root/usr/linux/setup.sh" "$@"
+    ;;
+esac
 exec "$root/usr/bin/larp-xmem/larp-xmem" "$@"
 RUN
 
