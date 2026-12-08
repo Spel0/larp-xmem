@@ -357,8 +357,20 @@ if [[ "$NO_TAIL" -eq 0 ]]; then
   TAIL_PID=$!
 fi
 
+LAUNCH_CMD=()
+if [[ "${LARP_GAME_PERFORMANCE:-0}" == "1" ]] && command -v game-performance >/dev/null 2>&1; then
+  LAUNCH_CMD+=(game-performance)
+fi
+if [[ "${LARP_GAMEMODE:-0}" == "1" ]] && command -v gamemoderun >/dev/null 2>&1; then
+  LAUNCH_CMD+=(gamemoderun)
+fi
+if [[ "${LARP_MANGOHUD:-0}" == "1" ]] && command -v mangohud >/dev/null 2>&1; then
+  LAUNCH_CMD+=(mangohud)
+fi
+LAUNCH_CMD+=(umu-run cmd /c "$BATCH_WIN")
+
 set +e
-umu-run cmd /c "$BATCH_WIN"
+"${LAUNCH_CMD[@]}"
 UMU_RC=$?
 set -e
 

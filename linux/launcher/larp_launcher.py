@@ -111,6 +111,10 @@ QScrollArea, QScrollArea > QWidget > QWidget { border: none; background: transpa
 QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: rgba(255,255,255,0.2); border-radius: 4px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QCheckBox { spacing: 8px; color: #eef0f3; font-weight: 600; }
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.06); }
+QCheckBox::indicator:hover { border-color: """ + ACCENT + """; }
+QCheckBox::indicator:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 """ + ACCENT + """, stop:1 """ + ACCENT2 + """); border-color: """ + ACCENT + """; }
 QStackedWidget, QWidget#page { background: transparent; }
 """
 
@@ -207,6 +211,9 @@ class LauncherConfig:
     texture_detail: str = "full"
     stream_budget: str = "auto"
     prompts: str = "auto"
+    mangohud: bool = False
+    gamemode: bool = False
+    game_performance: bool = False
     extra: dict[str, str] = field(default_factory=dict)
     overrides: dict[str, str] = field(default_factory=dict)
 
@@ -271,6 +278,9 @@ class LauncherConfig:
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
         cfg.prompts = raw.pop("LARP_PROMPTS", "") or "auto"
+        cfg.mangohud = raw.pop("LARP_MANGOHUD", "") == "1"
+        cfg.gamemode = raw.pop("LARP_GAMEMODE", "") == "1"
+        cfg.game_performance = raw.pop("LARP_GAME_PERFORMANCE", "") == "1"
         cfg.extra = raw
         cfg.overrides = ov
         return cfg
@@ -307,6 +317,15 @@ class LauncherConfig:
             env["LARP_PROMPTS"] = self.prompts
         else:
             env.pop("LARP_PROMPTS", None)
+        for flag, key in (
+            (self.mangohud, "LARP_MANGOHUD"),
+            (self.gamemode, "LARP_GAMEMODE"),
+            (self.game_performance, "LARP_GAME_PERFORMANCE"),
+        ):
+            if flag:
+                env[key] = "1"
+            else:
+                env.pop(key, None)
         # Proven Linux/RADV defaults (CPU affinity, async compute, and recomp
         # are already enabled automatically inside larp.exe).
         env.setdefault("LARP_RADV_TRANSFER_QUEUE", "1")
@@ -353,6 +372,9 @@ def run_selftest() -> int:
             texture_detail="1 level down",
             prompts="playstation",
             fsr_fg_version="3.1",
+            mangohud=True,
+            gamemode=True,
+            game_performance=True,
             overrides={"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"},
         )
         cfg.save(p)
@@ -363,9 +385,15 @@ def run_selftest() -> int:
         assert loaded.texture_detail == "1 level down"
         assert loaded.prompts == "playstation"
         assert loaded.fsr_fg_version == "3.1"
+        assert loaded.mangohud is True
+        assert loaded.gamemode is True
+        assert loaded.game_performance is True
         assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
         assert env["LARP_FSR_FG_VERSION"] == "3.1"
+        assert env["LARP_MANGOHUD"] == "1"
+        assert env["LARP_GAMEMODE"] == "1"
+        assert env["LARP_GAME_PERFORMANCE"] == "1"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["MANGOHUD"] == "1"
@@ -382,6 +410,7 @@ def run_gui() -> int:
     from PySide6.QtWidgets import (
         QApplication,
         QButtonGroup,
+        QCheckBox,
         QComboBox,
         QFileDialog,
         QFrame,
@@ -1033,6 +1062,33 @@ def run_gui() -> int:
             ph.addWidget(proton_browse)
             p_paths.add("Proton Build", "Proton-CachyOS or GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap)
 
+            # System wrappers (only shown for tools detected on PATH)
+            import shutil
+
+            self.mangohud_cb: QCheckBox | None = None
+            self.gamemode_cb: QCheckBox | None = None
+            self.gameperf_cb: QCheckBox | None = None
+            has_mh = shutil.which("mangohud") is not None
+            has_gm = shutil.which("gamemoderun") is not None
+            has_gp = shutil.which("game-performance") is not None
+            if has_mh or has_gm or has_gp:
+                p_wrap = group(lv, "Launch Wrappers")
+                if has_mh:
+                    self.mangohud_cb = QCheckBox("Enable")
+                    self.mangohud_cb.setChecked(self.cfg.mangohud)
+                    self.mangohud_cb.stateChanged.connect(self._on_setting_changed)
+                    p_wrap.add("MangoHud", "Wrap launch with mangohud for FPS / frametime overlay.", self.mangohud_cb)
+                if has_gm:
+                    self.gamemode_cb = QCheckBox("Enable")
+                    self.gamemode_cb.setChecked(self.cfg.gamemode)
+                    self.gamemode_cb.stateChanged.connect(self._on_setting_changed)
+                    p_wrap.add("GameMode (gamemoderun)", "Request Feral GameMode CPU governor & I/O priority.", self.gamemode_cb)
+                if has_gp:
+                    self.gameperf_cb = QCheckBox("Enable")
+                    self.gameperf_cb.setChecked(self.cfg.game_performance)
+                    self.gameperf_cb.stateChanged.connect(self._on_setting_changed)
+                    p_wrap.add("CachyOS game-performance", "Switch power-profiles-daemon to performance mode while running.", self.gameperf_cb)
+
             lv.addSpacing(8)
             lv.addWidget(label("ENVIRONMENT OVERRIDES", "group"))
             self.env_edit = QPlainTextEdit()
@@ -1193,6 +1249,12 @@ def run_gui() -> int:
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             self.cfg.prompts = str(self.prompts_cb.currentData() or "auto")
+            if self.mangohud_cb is not None:
+                self.cfg.mangohud = self.mangohud_cb.isChecked()
+            if self.gamemode_cb is not None:
+                self.cfg.gamemode = self.gamemode_cb.isChecked()
+            if self.gameperf_cb is not None:
+                self.cfg.game_performance = self.gameperf_cb.isChecked()
             self.cfg.overrides = LauncherConfig.parse_env_text(self.env_edit.toPlainText())
             return self.cfg
 

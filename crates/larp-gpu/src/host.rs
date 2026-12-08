@@ -15017,6 +15017,46 @@ impl Meter {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(us);
             crate::watch::note_frame_us(u64::from(us));
+            // Opt-in per-frame stutter profiler: `LARP_SPIKE_LOG_MS=<ms>` logs
+            // the exact single-frame breakdown whenever a frame exceeds `<ms>`.
+            static SPIKE_US: OnceLock<u64> = OnceLock::new();
+            let limit_us = *SPIKE_US.get_or_init(|| {
+                std::env::var("LARP_SPIKE_LOG_MS")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .map_or(0, |ms| ms.saturating_mul(1000))
+            });
+            if limit_us != 0 {
+                static PREV: Mutex<([u64; 8], [u64; 4], [u64; 2], u64)> =
+                    Mutex::new(([0; 8], [0; 4], [0; 2], 0));
+                let cur_p: [u64; 8] = std::array::from_fn(|i| PREP_STAGES[i].load(Ordering::Relaxed));
+                let cur_t: [u64; 4] = std::array::from_fn(|i| TEX_SUB[i].load(Ordering::Relaxed));
+                let cur_s: [u64; 2] = std::array::from_fn(|i| SUBMISSION_US[i].load(Ordering::Relaxed));
+                let cur_d = crate::draw::drawn();
+                let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+                if u64::from(us) >= limit_us {
+                    let dp = |i: usize| cur_p[i].saturating_sub(prev.0[i]) as f64 / 1000.0;
+                    let dt = |i: usize| cur_t[i].saturating_sub(prev.1[i]) as f64 / 1000.0;
+                    let ds = |i: usize| cur_s[i].saturating_sub(prev.2[i]) as f64 / 1000.0;
+                    let dd = cur_d.saturating_sub(prev.3);
+                    tracing::info!(
+                        "spike: {:.1} ms (draws={dd}, prep={:.2} ms, gpu_wait={:.2} ms | run_def={:.2}, tex={:.2} \
+                         [mips={:.2}, drain={:.2}, due={:.2}, open={:.2}], small={:.2}, card_before={:.2})",
+                        f64::from(us) / 1000.0,
+                        ds(0),
+                        ds(1),
+                        dp(1),
+                        dp(5),
+                        dt(0),
+                        dt(1),
+                        dt(2),
+                        dt(3),
+                        dp(6),
+                        dp(7),
+                    );
+                }
+                *prev = (cur_p, cur_t, cur_s, cur_d);
+            }
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
