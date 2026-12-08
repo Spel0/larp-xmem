@@ -330,6 +330,7 @@ class LauncherConfig:
         # are already enabled automatically inside larp.exe).
         env.setdefault("LARP_RADV_TRANSFER_QUEUE", "1")
         env.setdefault("LARP_WAIT_SPIN_US", "50")
+        env.setdefault("LARP_PIPELINE_WAIT_MS", "8")
         env.setdefault("WINEDEBUG", "-all")
         env.setdefault("VKD3D_DEBUG", "none")
         env.setdefault("VKD3D_SHADER_DEBUG", "none")
@@ -396,6 +397,7 @@ def run_selftest() -> int:
         assert env["LARP_GAME_PERFORMANCE"] == "1"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
         assert env["LARP_WAIT_SPIN_US"] == "50"
+        assert env["LARP_PIPELINE_WAIT_MS"] == "8"
         assert env["MANGOHUD"] == "1"
     assert is_recommended_proton("proton-cachyos-10.0") is True
     assert is_recommended_proton("GE-Proton10-32") is True
