@@ -382,9 +382,15 @@ XMEM_RECOMMENDED_DEFAULTS: dict[str, str] = {
     "WINEDEBUG": "-all",
     "VKD3D_DEBUG": "none",
     "VKD3D_SHADER_DEBUG": "none",
+    "DXVK_LOG_LEVEL": "none",
     "GLIBC_TUNABLES": "glibc.pthread.rseq=0",
     "DISABLE_LSFGVK": "1",
+    # Older larp-xmem versions explicitly wrote these defaults (now automatic in larp.exe)
+    "LARP_CORES": "spread",
+    "LARP_ASYNC_COMPUTE": "1",
+    "LARP_RECOMP": "1",
 }
+XMEM_BENIGN_KEYS: set[str] = {"LARP_LINUX_GPU"}
 
 
 def detect_non_default_settings(cfg: LauncherConfig, path: Path | None = None) -> list[str]:
@@ -395,6 +401,8 @@ def detect_non_default_settings(cfg: LauncherConfig, path: Path | None = None) -
         if first_line and "Managed by larp-xmem launcher" not in first_line[0]:
             diffs.append("Config file was not created by larp-xmem (possible other fork)")
     for k, v in sorted(cfg.extra.items()):
+        if k in XMEM_BENIGN_KEYS:
+            continue
         if k in XMEM_RECOMMENDED_DEFAULTS:
             if v != XMEM_RECOMMENDED_DEFAULTS[k]:
                 diffs.append(f"{k}={v} (recommended: {XMEM_RECOMMENDED_DEFAULTS[k]})")
