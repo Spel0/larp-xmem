@@ -73,6 +73,10 @@ HDR_MODES = [
     ("On (HDR10)", "on"),
     ("Off (SDR)", "off"),
 ]
+CONSOLE_PROFILES = [
+    ("Xbox Series X", "series-x"),
+    ("Xbox Series S", "series-s"),
+]
 ULTRAWIDE_HUD_MODES = [
     ("On (Recommended)", "1"),
     ("Off (16:9 Box)", "0"),
@@ -320,6 +324,7 @@ class LauncherConfig:
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
     frame_rate: str = ""
+    console: str = "series-x"
     texture_detail: str = "full"
     stream_budget: str = "auto"
     prompts: str = "auto"
@@ -395,6 +400,7 @@ class LauncherConfig:
         if cfg.fsr_fg_version.lower() == "default":
             cfg.fsr_fg_version = ""
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
+        cfg.console = raw.pop("LARP_CONSOLE", "").strip().lower() or "series-x"
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
         cfg.prompts = raw.pop("LARP_PROMPTS", "") or "auto"
@@ -440,6 +446,10 @@ class LauncherConfig:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
             env.pop("LARP_FRAME_RATE", None)
+        if self.console == "series-s":
+            env["LARP_CONSOLE"] = "series-s"
+        else:
+            env.pop("LARP_CONSOLE", None)
         if self.texture_detail and self.texture_detail != "full":
             env["LARP_TEXTURE_DETAIL"] = self.texture_detail
         else:
@@ -1339,6 +1349,14 @@ def run_gui() -> int:
 
             # Card 4: Quality & Controls
             g_qual = group(gv, "Quality & Controls")
+            self.console_cb = ComboBox()
+            for lbl, val in CONSOLE_PROFILES:
+                self.console_cb.addItem(lbl, val)
+            c_idx = next((i for i, (_, v) in enumerate(CONSOLE_PROFILES) if v == self.cfg.console), 0)
+            self.console_cb.setCurrentIndex(c_idx)
+            self.console_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_qual.add("Console Profile", "Series X (full RT & ultrawide HUD) or Series S (lighter RT/VRAM).", self.console_cb)
+
             self.tex_cb = ComboBox()
             self.tex_cb.addItems(TEX_DETAILS)
             self.tex_cb.setCurrentText(self.cfg.texture_detail)
@@ -1571,7 +1589,8 @@ def run_gui() -> int:
 
         def _sync_contextual_visibility(self) -> None:
             if hasattr(self, "uw_section") and hasattr(self, "res_cb"):
-                self.uw_section.setVisible(is_ultrawide_resolution(self.res_cb.currentText().strip()))
+                is_series_s = hasattr(self, "console_cb") and str(self.console_cb.currentData() or "series-x") == "series-s"
+                self.uw_section.setVisible(is_ultrawide_resolution(self.res_cb.currentText().strip()) and not is_series_s)
             if not hasattr(self, "g_up"):
                 return
             upscaler = str(self.up_cb.currentData() or "fsr").strip().lower()
@@ -1756,6 +1775,7 @@ def run_gui() -> int:
                 self.cfg.frame_generator = gen_choice
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
+            self.cfg.console = str(self.console_cb.currentData() or "series-x")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             self.cfg.prompts = str(self.prompts_cb.currentData() or "auto")
