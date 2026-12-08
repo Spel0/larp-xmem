@@ -77,6 +77,11 @@ CONSOLE_PROFILES = [
     ("Xbox Series X", "series-x"),
     ("Xbox Series S", "series-s"),
 ]
+MIP_BIAS_MODES = [
+    ("Off (Default)", ""),
+    ("Soft (Recommended)", "auto-soft"),
+    ("Sharp", "auto"),
+]
 ULTRAWIDE_HUD_MODES = [
     ("On (Recommended)", "1"),
     ("Off (16:9 Box)", "0"),
@@ -320,6 +325,7 @@ class LauncherConfig:
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
     fsr4_model: str = ""
+    mip_bias: str = ""
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
@@ -394,6 +400,7 @@ class LauncherConfig:
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         legacy_int8 = raw.pop("LARP_FSR4_INT8", "") == "1"
         cfg.fsr4_model = raw.pop("LARP_FSR4_MODEL", "").strip().lower() or ("int8" if legacy_int8 else "")
+        cfg.mip_bias = raw.pop("LARP_MIP_BIAS", "").strip().lower()
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
@@ -436,6 +443,10 @@ class LauncherConfig:
             env["LARP_FSR4_MODEL"] = self.fsr4_model
         else:
             env.pop("LARP_FSR4_MODEL", None)
+        if self.mip_bias and self.upscaler != "off":
+            env["LARP_MIP_BIAS"] = self.mip_bias
+        else:
+            env.pop("LARP_MIP_BIAS", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
         if self.fsr_fg_version and self.fsr_fg_version != "default":
@@ -1317,6 +1328,23 @@ def run_gui() -> int:
             self.fsr4_model_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fsr4_model_row = self.g_up.add("FSR Version", "Choose FSR 4 precision model or FSR 3.1.", self.fsr4_model_cb)
 
+            self.mip_bias_cb = ComboBox()
+            for lbl, val in MIP_BIAS_MODES:
+                self.mip_bias_cb.addItem(lbl, val)
+            if self.cfg.mip_bias and all(v != self.cfg.mip_bias for _, v in MIP_BIAS_MODES):
+                self.mip_bias_cb.addItem(f"Custom ({self.cfg.mip_bias})", self.cfg.mip_bias)
+            mb_idx = next(
+                (i for i in range(self.mip_bias_cb.count()) if self.mip_bias_cb.itemData(i) == self.cfg.mip_bias),
+                0,
+            )
+            self.mip_bias_cb.setCurrentIndex(mb_idx)
+            self.mip_bias_cb.currentIndexChanged.connect(self._on_setting_changed)
+            self.mip_bias_row = self.g_up.add(
+                "Texture Sharpness",
+                "Keeps roads, signs, and textures crisp while upscaling. Use Soft if fences shimmer.",
+                self.mip_bias_cb,
+            )
+
             self._fg_gen_options = fg_generator_options(self.gpu_arch)
             self.fg_gen_cb = ComboBox()
             for lbl, val in self._fg_gen_options:
@@ -1609,6 +1637,7 @@ def run_gui() -> int:
             effective_gen = ("dlss" if upscaler == "dlss" else "fsr") if fg_gen == "auto" else fg_gen
             self.g_up.set_row_visible(self.scale_row, upscaler != "off")
             self.g_up.set_row_visible(self.fsr4_model_row, upscaler == "fsr" and bool(self._fsr4_options))
+            self.g_up.set_row_visible(self.mip_bias_row, upscaler != "off")
             self.g_up.set_row_visible(self.fg_gen_row, True)
             self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
 
@@ -1767,6 +1796,7 @@ def run_gui() -> int:
             self.cfg.upscaler = str(self.up_cb.currentData() or "fsr").strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.fsr4_model = str(self.fsr4_model_cb.currentData() or "") if self._fsr4_options else ""
+            self.cfg.mip_bias = str(self.mip_bias_cb.currentData() or "")
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             gen_choice = str(self.fg_gen_cb.currentData() or "auto")
             if gen_choice == "auto":
