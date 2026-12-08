@@ -9,7 +9,7 @@ Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `
 ### Option A: AppImage (No repo clone needed)
 1. Download `LarpXmem-x86_64.AppImage` from [Releases](https://github.com/DekompileDisDih/larp-xmem/releases).
 2. `chmod +x LarpXmem-x86_64.AppImage && ./LarpXmem-x86_64.AppImage`
-3. Pick your game executable & Proton build in **System**, then click **PLAY** (first launch automatically initializes a Windows 11 prefix for frame generation, fetches native `d3dcompiler_47.dll`, and installs FidelityFX FSR 4 DLLs).
+3. Pick your game executable & Proton build in **System**, then click **PLAY**
 
 ### Option B: Build from Source
 ```bash
