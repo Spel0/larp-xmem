@@ -307,7 +307,7 @@ case "$GPU_VENDOR" in
     if [[ "$_is_rdna2" -eq 1 ]]; then
       export LARP_RT_COPY_SRV="${LARP_RT_COPY_SRV:-1}"
       if [[ -z "${LARP_BARRIER_PFP_SYNC:-}" ]]; then
-        _radv_so="$(ldconfig -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/{print $NF; exit}')"
+        _radv_so="$(ldconfig -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/ && !found {print $NF; found=1}')"
         [[ -z "$_radv_so" && -f /usr/lib/libvulkan_radeon.so ]] && _radv_so=/usr/lib/libvulkan_radeon.so
         if [[ -n "$_radv_so" ]] && grep -aoE 'Mesa (26\.[3-9]|2[7-9]\.|[3-9][0-9]\.)' "$_radv_so" >/dev/null 2>&1; then
           export LARP_BARRIER_PFP_SYNC=1
