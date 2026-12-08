@@ -239,6 +239,7 @@ class LauncherConfig:
     hud_scale: str = "100%"
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
+    fsr4_int8: bool = False
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
@@ -310,6 +311,7 @@ class LauncherConfig:
         cfg.hud_scale = raw.pop("LARP_HUD_SCALE", "") or "100%"
         cfg.upscaler = raw.pop("LARP_UPSCALER", cfg.upscaler)
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
+        cfg.fsr4_int8 = raw.pop("LARP_FSR4_INT8", "") == "1"
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
         cfg.frame_generator = raw.pop("LARP_FRAME_GENERATOR", cfg.frame_generator)
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
@@ -346,6 +348,10 @@ class LauncherConfig:
             env.pop("LARP_HUD_SCALE", None)
         env["LARP_UPSCALER"] = self.upscaler
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
+        if self.fsr4_int8:
+            env["LARP_FSR4_INT8"] = "1"
+        else:
+            env.pop("LARP_FSR4_INT8", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
         env["LARP_FRAME_GENERATOR"] = self.frame_generator
         if self.fsr_fg_version and self.fsr_fg_version != "default":
@@ -1145,6 +1151,11 @@ def run_gui() -> int:
             self.scale_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Upscaler Quality", "Quality for sharpest image; Balanced for +20% GPU headroom.", self.scale_cb)
 
+            self.fsr4_int8_cb = QCheckBox("Enable FSR 4 INT8 (RDNA 2/3)")
+            self.fsr4_int8_cb.setChecked(self.cfg.fsr4_int8)
+            self.fsr4_int8_cb.toggled.connect(self._on_setting_changed)
+            g_disp.add("FSR 4 INT8", "Sets PROTON_FSR4_RDNA3_UPGRADE=1 for INT8 FSR 4 on RDNA 2/3 GPUs (leave off on RDNA 4 FP8).", self.fsr4_int8_cb)
+
             self.fg_cb = ComboBox()
             self.fg_cb.addItems(FG_MODES)
             self.fg_cb.setCurrentText(self.cfg.frame_gen)
@@ -1592,6 +1603,7 @@ def run_gui() -> int:
             self.cfg.hud_scale = self.hud_scale_cb.currentText().strip() or "100%"
             self.cfg.upscaler = self.up_cb.currentText().strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
+            self.cfg.fsr4_int8 = self.fsr4_int8_cb.isChecked()
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
             self.cfg.frame_generator = "dlss" if self.cfg.upscaler == "dlss" else "fsr"
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")

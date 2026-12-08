@@ -256,4 +256,34 @@ elif [[ "$GPU_VENDOR" == "amd" && "$SKIP_FSR" -eq 0 ]]; then
   fi
 fi
 
+# Intel XeSS SDK v3.0.2 (vendor-agnostic XeLL low-latency + XeFG frame generation,
+# fetched directly from intel/xess with SHA-256 verification, never committed).
+XESS_BASE='https://raw.githubusercontent.com/intel/xess/v3.0.2/bin'
+XESS_DLLS=(
+  'libxell.dll d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7'
+  'libxess_fg.dll ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27'
+)
+mkdir -p "$LARP_LINUX_XESS_DIR"
+xess_ok=1
+for entry in "${XESS_DLLS[@]}"; do
+  name="${entry%% *}"
+  sum="${entry##* }"
+  dest="$LARP_LINUX_XESS_DIR/$name"
+  if printf '%s  %s\n' "$sum" "$dest" | sha256sum -c --status 2>/dev/null; then
+    continue
+  fi
+  printf 'Fetching %s (Intel XeSS SDK 3.0.2)...\n' "$name"
+  if ! curl -fsSL --retry 3 "$XESS_BASE/$name" -o "$dest.part" \
+      || ! printf '%s  %s\n' "$sum" "$dest.part" | sha256sum -c --status; then
+    rm -f "$dest.part"
+    printf 'warning: could not fetch %s (or its SHA-256 differs): XeLL/XeFG stays off.\n' "$name" >&2
+    xess_ok=0
+    break
+  fi
+  mv "$dest.part" "$dest"
+done
+if [[ "$xess_ok" -eq 1 ]]; then
+  printf 'Intel XeLL/XeFG DLLs ready in %s.\n' "$LARP_LINUX_XESS_DIR"
+fi
+
 printf 'Setup complete.\n'

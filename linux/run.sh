@@ -244,7 +244,10 @@ case "$GPU_VENDOR" in
     # RADV is not: keep it.
     export LARP_AMD_GLASS_PREPASS="${LARP_AMD_GLASS_PREPASS:-1}"
     # FSR 4 in place of FSR 3.1, when this Proton can (larp_proton_has_fsr4).
-    if larp_proton_has_fsr4 "$PROTON_DIR"; then
+    if [[ "${LARP_FSR4_INT8:-0}" == "1" ]]; then
+      export PROTON_FSR4_RDNA3_UPGRADE="${PROTON_FSR4_RDNA3_UPGRADE:-1}"
+      export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+    elif larp_proton_has_fsr4 "$PROTON_DIR"; then
       export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
     fi
     if [[ -z "${LARP_FSR_PATH:-}" && -f "$LARP_LINUX_FSR_DIR/amd_fidelityfx_loader_dx12.dll" ]]; then
@@ -265,6 +268,13 @@ case "$GPU_VENDOR" in
     if [[ -n "${LARP_FSR_PATH:-}" ]]; then
       export LARP_UPSCALER="${LARP_UPSCALER:-fsr}"
       export LARP_UPSCALER_SCALE="${LARP_UPSCALER_SCALE:-balanced}"
+    fi
+    if [[ -z "${LARP_XESS_PATH:-}" && -f "$LARP_LINUX_XESS_DIR/libxell.dll" ]]; then
+      LARP_XESS_PATH="$(larp_to_wine_path "$LARP_LINUX_XESS_DIR")"
+      export LARP_XESS_PATH
+    elif [[ -z "${LARP_XESS_PATH:-}" && -f "$REPO_ROOT/bin/xess/libxell.dll" ]]; then
+      LARP_XESS_PATH="$(larp_to_wine_path "$REPO_ROOT/bin/xess")"
+      export LARP_XESS_PATH
     fi
     # AMD RDNA 2 (GFX10.3) auto-workarounds under RADV:
     # - LARP_RT_COPY_SRV=1 fixes corrupted host RT position copies on RDNA 2.
