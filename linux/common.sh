@@ -124,7 +124,7 @@ larp_find_fsr4_proton() {
   local root cand
   local system="${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
   local name minor
-  while IFS=$'\t' read -r name cand; do
+  while IFS=$'\t' read -r _rank name cand; do
     # GE-Proton 11 before 11-16 crashes RADV once host ray tracing starts
     # (11-3 seen): not picked by itself (PROTONPATH can still name one).
     if [[ "$name" =~ ^GE-Proton11-([0-9]+)$ ]]; then
@@ -144,8 +144,11 @@ larp_find_fsr4_proton() {
       done
       [[ -d "$system" ]] && compgen -G "$system/*" 2>/dev/null
     } | while IFS= read -r cand; do
-      printf '%s\t%s\n' "${cand##*/}" "$cand"
-    done | sort -t$'\t' -k1,1Vr
+      local base="${cand##*/}"
+      local rank=1
+      [[ "${base,,}" == *ge-proton* ]] && rank=0
+      printf '%d\t%s\t%s\n' "$rank" "$base" "$cand"
+    done | sort -t$'\t' -k1,1n -k2,2Vr
   )
   return 1
 }

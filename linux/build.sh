@@ -86,8 +86,8 @@ if [[ "${#missing_tools[@]}" -gt 0 ]]; then
     printf 'Install them:\n' >&2
   fi
   cat >&2 <<'EOF'
-  Arch Linux:    pacman -S clang lld llvm cargo-xwin directx-shader-compiler
-  Fedora:        dnf install clang lld llvm cargo-xwin directx-shader-compiler
+  Arch Linux:    pacman -S clang lld llvm directx-shader-compiler && cargo install --locked cargo-xwin
+  Fedora:        dnf install clang lld llvm directx-shader-compiler && cargo install --locked cargo-xwin
   Debian/Ubuntu: apt install clang lld llvm   # plus cargo install cargo-xwin and DXC release binary
 EOF
   exit 1

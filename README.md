@@ -14,7 +14,8 @@ Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `
 ### Option B: Build from Source
 ```bash
 # Arch / CachyOS
-sudo pacman -S clang lld llvm cargo-xwin directx-shader-compiler cabextract
+sudo pacman -S clang lld llvm directx-shader-compiler cabextract
+cargo install --locked cargo-xwin   # or from AUR: paru -S cargo-xwin-bin
 
 ./linux/build.sh
 ./linux/setup.sh          # initializes Windows 11 prefix + fetches native d3dcompiler_47.dll & FSR DLLs

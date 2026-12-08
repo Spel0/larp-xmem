@@ -36,8 +36,8 @@ Choose whichever workflow you prefer:
 
 Install the cross-compile and Proton runtime dependencies with your package manager:
 
-- **Arch Linux**: `pacman -S clang lld llvm cargo-xwin directx-shader-compiler umu-launcher winetricks cabextract`
-- **Fedora**: `dnf install clang lld llvm cargo-xwin directx-shader-compiler umu-launcher winetricks cabextract`
+- **Arch Linux**: `pacman -S clang lld llvm directx-shader-compiler umu-launcher winetricks cabextract` and `cargo install --locked cargo-xwin` (or `cargo-xwin-bin` from the AUR).
+- **Fedora**: `dnf install clang lld llvm directx-shader-compiler umu-launcher winetricks cabextract` and `cargo install --locked cargo-xwin`.
 - **Debian / Ubuntu**: install `clang`, `lld`, `llvm`, `winetricks`, `cabextract`, `umu-launcher` (or Steam runtime), `cargo install cargo-xwin`, and `dxc` from the DirectXShaderCompiler releases.
 - **All distros**: install the pinned Rust target via `rustup toolchain install 1.98.1 --profile minimal --target x86_64-pc-windows-msvc`.
 

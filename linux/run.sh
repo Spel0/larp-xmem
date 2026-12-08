@@ -269,6 +269,23 @@ case "$GPU_VENDOR" in
     ;;
 esac
 
+# HDR10 on Linux/Proton requires the Wayland driver + PROTON_ENABLE_HDR=1.
+case "${LARP_HDR:-auto}" in
+  on|1|true|yes)
+    export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+    export PROTON_ENABLE_HDR="${PROTON_ENABLE_HDR:-1}"
+    ;;
+  auto)
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+      export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+      export PROTON_ENABLE_HDR="${PROTON_ENABLE_HDR:-1}"
+    fi
+    ;;
+  off|0|false|no)
+    export PROTON_ENABLE_HDR=0
+    ;;
+esac
+
 PV_RW="$(larp_collect_pv_paths \
   "$REPO_ROOT" \
   "$GAME_DIR" \

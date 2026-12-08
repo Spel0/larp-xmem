@@ -57,6 +57,16 @@ FSR_FG_VERSIONS = [
     ("FSR 3.1", "3.1"),
     ("FSR 3.1.6", "3.1.6"),
 ]
+DISPLAY_MODES = [
+    ("Borderless", "borderless"),
+    ("Fullscreen", "fullscreen"),
+    ("Windowed", "windowed"),
+]
+HDR_MODES = [
+    ("Auto", "auto"),
+    ("On (HDR10)", "on"),
+    ("Off (SDR)", "off"),
+]
 
 ACCENT = "#ff5c8a"
 ACCENT2 = "#ffa14d"
@@ -127,12 +137,11 @@ def key_art_paths(game_exe: str) -> list[Path]:
 
 
 def is_recommended_proton(name: str) -> bool:
-    low = name.lower()
-    return "cachyos" in low or "ge-proton" in low
+    return "ge-proton" in name.lower()
 
 
 def detect_protons(current: str = "") -> list[tuple[str, str]]:
-    """Auto-detects Steam Proton and compatibilitytools.d installations, preferring CachyOS / GE-Proton."""
+    """Auto-detects Steam Proton and compatibilitytools.d installations, preferring GE-Proton only."""
     home = Path.home()
     roots = [
         home / ".steam/root/compatibilitytools.d",
@@ -176,7 +185,7 @@ def detect_protons(current: str = "") -> list[tuple[str, str]]:
                 recommended.append((f"{entry.name} (Recommended)", str(entry)))
             else:
                 others.append((entry.name, str(entry)))
-    recommended.sort(key=lambda item: (0 if "cachyos" in item[0].lower() else 1, item[0].lower()))
+    recommended.sort(key=lambda item: item[0].lower(), reverse=True)
     return [("Auto-detect (default)", "")] + custom_entry + recommended + others
 
 
@@ -202,6 +211,8 @@ class LauncherConfig:
     game_exe: str = ""
     proton_path: str = ""
     resolution: str = ""
+    display_mode: str = "borderless"
+    hdr: str = "auto"
     upscaler: str = "fsr"
     upscaler_scale: str = "quality"
     frame_gen: str = "2x"
@@ -267,6 +278,8 @@ class LauncherConfig:
         cfg.game_exe = raw.pop("LARP_GAME_EXE", cfg.game_exe)
         cfg.proton_path = raw.pop("PROTONPATH", cfg.proton_path)
         cfg.resolution = raw.pop("LARP_RESOLUTION", cfg.resolution)
+        cfg.display_mode = raw.pop("LARP_DISPLAY_MODE", "") or "borderless"
+        cfg.hdr = raw.pop("LARP_HDR", "") or "auto"
         cfg.upscaler = raw.pop("LARP_UPSCALER", cfg.upscaler)
         cfg.upscaler_scale = raw.pop("LARP_UPSCALER_SCALE", cfg.upscaler_scale)
         cfg.frame_gen = raw.pop("LARP_FRAME_GENERATION", cfg.frame_gen)
@@ -293,6 +306,11 @@ class LauncherConfig:
         if self.proton_path:
             env["PROTONPATH"] = self.proton_path
         env["LARP_RESOLUTION"] = self.resolution or "1920x1080"
+        env["LARP_DISPLAY_MODE"] = self.display_mode or "borderless"
+        if self.hdr and self.hdr != "auto":
+            env["LARP_HDR"] = self.hdr
+        else:
+            env.pop("LARP_HDR", None)
         env["LARP_UPSCALER"] = self.upscaler
         env["LARP_UPSCALER_SCALE"] = self.upscaler_scale
         env["LARP_FRAME_GENERATION"] = self.frame_gen
@@ -368,6 +386,8 @@ def run_selftest() -> int:
             larp_home=td,
             game_exe="/tmp/game.exe",
             resolution="3440x1440",
+            display_mode="fullscreen",
+            hdr="on",
             frame_rate="60",
             stream_budget="6144",
             texture_detail="1 level down",
@@ -381,6 +401,8 @@ def run_selftest() -> int:
         cfg.save(p)
         loaded = LauncherConfig.load(p)
         assert loaded.resolution == "3440x1440"
+        assert loaded.display_mode == "fullscreen"
+        assert loaded.hdr == "on"
         assert loaded.frame_rate == "60"
         assert loaded.stream_budget == "6144"
         assert loaded.texture_detail == "1 level down"
@@ -391,6 +413,8 @@ def run_selftest() -> int:
         assert loaded.game_performance is True
         assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
+        assert env["LARP_DISPLAY_MODE"] == "fullscreen"
+        assert env["LARP_HDR"] == "on"
         assert env["LARP_FSR_FG_VERSION"] == "3.1"
         assert env["LARP_MANGOHUD"] == "1"
         assert env["LARP_GAMEMODE"] == "1"
@@ -399,9 +423,29 @@ def run_selftest() -> int:
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
         assert env["MANGOHUD"] == "1"
-    assert is_recommended_proton("proton-cachyos-10.0") is True
+    assert is_recommended_proton("proton-cachyos-10.0") is False
     assert is_recommended_proton("GE-Proton10-32") is True
     assert is_recommended_proton("Proton - Experimental") is False
+    import steam_shortcut
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        fake_cfg = td_p / ".local/share/Steam/userdata/12345/config"
+        fake_cfg.mkdir(parents=True)
+        fake_game_dir = td_p / "MyGame"
+        fake_game_dir.mkdir()
+        fake_exe = fake_game_dir / "game.exe"
+        fake_exe.write_bytes(b"MZ")
+        (fake_game_dir / "xbs_logo_150.png").write_bytes(b"\x89PNG")
+        (fake_game_dir / "xbs_splash.png").write_bytes(b"\x89PNG")
+        appid, name, updated = steam_shortcut.add_to_steam(
+            fake_exe, td_p / "run.sh", td_p, home=td_p
+        )
+        assert name == "MyGame"
+        assert len(updated) == 1
+        parsed = steam_shortcut.parse_shortcuts_vdf((fake_cfg / "shortcuts.vdf").read_bytes())
+        assert len(parsed) == 1 and parsed[0]["appid"] == appid
+        assert (fake_cfg / "grid" / f"{appid}_icon.png").is_file()
+        assert (fake_cfg / "grid" / f"{appid}_hero.png").is_file()
     print("larp_launcher selftest: OK")
     return 0
 
@@ -956,6 +1000,22 @@ def run_gui() -> int:
             self.res_cb.currentTextChanged.connect(self._on_setting_changed)
             g_disp.add("Resolution", "Supports native 21:9 (3440x1440) and 32:9 (5120x1440) ultrawide.", self.res_cb)
 
+            self.mode_cb = ComboBox()
+            for lbl, val in DISPLAY_MODES:
+                self.mode_cb.addItem(lbl, val)
+            m_idx = next((i for i, (_, v) in enumerate(DISPLAY_MODES) if v == self.cfg.display_mode), 0)
+            self.mode_cb.setCurrentIndex(m_idx)
+            self.mode_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("Display Mode", "Borderless, exclusive Fullscreen, or Windowed (LARP_DISPLAY_MODE).", self.mode_cb)
+
+            self.hdr_cb = ComboBox()
+            for lbl, val in HDR_MODES:
+                self.hdr_cb.addItem(lbl, val)
+            h_idx = next((i for i, (_, v) in enumerate(HDR_MODES) if v == self.cfg.hdr), 0)
+            self.hdr_cb.setCurrentIndex(h_idx)
+            self.hdr_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("HDR10 Output", "HDR10 output on HDR-capable Wayland displays (LARP_HDR + PROTON_ENABLE_HDR).", self.hdr_cb)
+
             self.up_cb = ComboBox()
             self.up_cb.addItems(UPSCALERS)
             self.up_cb.setCurrentText(self.cfg.upscaler)
@@ -1062,7 +1122,7 @@ def run_gui() -> int:
             proton_browse.clicked.connect(self._browse_proton)
             ph.addWidget(self.proton_cb)
             ph.addWidget(proton_browse)
-            p_paths.add("Proton Build", "Proton-CachyOS or GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap)
+            p_paths.add("Proton Build", "GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap)
 
             # System wrappers (only shown for tools detected on PATH)
             import shutil
@@ -1105,6 +1165,12 @@ def run_gui() -> int:
             self.repair_btn.setObjectName("ghost")
             self.repair_btn.clicked.connect(self._run_setup)
             save_row.addWidget(self.repair_btn)
+
+            self.steam_btn = QPushButton("Add to Steam")
+            self.steam_btn.setObjectName("ghost")
+            self.steam_btn.setToolTip("Add a non-Steam shortcut with artwork from the selected game folder.")
+            self.steam_btn.clicked.connect(self._add_to_steam)
+            save_row.addWidget(self.steam_btn)
             save_row.addStretch(1)
             lv.addLayout(save_row)
 
@@ -1121,6 +1187,7 @@ def run_gui() -> int:
             self._pending_update: dict[str, str] | None = None
             self._sync_chips()
             self._sync_setup_state()
+            self._sync_steam_btn()
             self._check_updates()
 
         def _check_updates(self) -> None:
@@ -1168,8 +1235,42 @@ def run_gui() -> int:
             self._sync_chips()
             self._collect_cfg().save(CONFIG_PATH)
 
+        def _sync_steam_btn(self) -> None:
+            exe = self.game_edit.text().strip()
+            valid = bool(exe) and Path(exe).expanduser().is_file()
+            self.steam_btn.setEnabled(valid)
+
+        def _add_to_steam(self) -> None:
+            import steam_shortcut
+
+            exe_str = self.game_edit.text().strip()
+            if not exe_str or not Path(exe_str).expanduser().is_file():
+                return
+            self._collect_cfg().save(CONFIG_PATH)
+            appimage = os.environ.get("APPIMAGE")
+            if appimage and Path(appimage).is_file():
+                launcher_exe = Path(appimage).resolve()
+                start_dir = launcher_exe.parent
+            else:
+                launcher_exe = (LAUNCH_ROOT / "linux/run.sh").resolve()
+                start_dir = LAUNCH_ROOT
+            try:
+                appid, app_name, updated = steam_shortcut.add_to_steam(
+                    Path(exe_str), launcher_exe, start_dir
+                )
+            except Exception as e:
+                QMessageBox.warning(self, "Add to Steam", f"Could not add Steam shortcut:\n{e}")
+                return
+            QMessageBox.information(
+                self,
+                "Added to Steam",
+                f"Added '{app_name}' (AppID {appid}) with game artwork to {len(updated)} Steam profile(s).\n\n"
+                "Restart Steam to see the shortcut and artwork in your Library.",
+            )
+
         def _on_game_changed(self, text: str) -> None:
             self.bg.set_game_art(text.strip())
+            self._sync_steam_btn()
             self._on_setting_changed()
 
         def _on_home_changed(self, _text: str) -> None:
@@ -1242,6 +1343,8 @@ def run_gui() -> int:
             self.cfg.larp_home = self.home_edit.text().strip()
             self.cfg.proton_path = str(self.proton_cb.currentData() or "")
             self.cfg.resolution = self.res_cb.currentText().strip()
+            self.cfg.display_mode = str(self.mode_cb.currentData() or "borderless")
+            self.cfg.hdr = str(self.hdr_cb.currentData() or "auto")
             self.cfg.upscaler = self.up_cb.currentText().strip()
             self.cfg.upscaler_scale = self.scale_cb.currentText().strip()
             self.cfg.frame_gen = self.fg_cb.currentText().strip()
