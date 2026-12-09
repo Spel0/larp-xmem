@@ -1,5 +1,7 @@
 # freaky-larp
 
+[![Support me on Ko-fi](https://storage.ko-fi.com/cdn/kofi3.png?v=3)](https://ko-fi.com/dekompiledisdih)
+
 Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `v1.2.5` (`origin/main`) engine/stability updates with `release/linux-v1.2.3` Linux/RADV support, targeted CPU/GPU ports, and a standalone GUI launcher + AppImage — running cleanly on **stock RADV + stock Proton** with no custom Mesa/Wine patches required.
 
 ---
