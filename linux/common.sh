@@ -264,6 +264,18 @@ larp_log_no_first_frame() {
   return 0
 }
 
+# Whether a Proton folder name is a GE-Proton with the shader fix (>= 11-16).
+larp_ge_proton_fixed() {
+  local name="${1##*/}"
+  if [[ "$name" =~ ^GE-Proton([0-9]+)-([0-9]+)(-|$) ]]; then
+    local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+    if ((10#$major > 11)) || { ((10#$major == 11)) && ((10#$minor >= 16)); }; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # The newest shader-fixed GE-Proton (larp_ge_proton_fixed) under the usual
 # Steam roots' compatibilitytools.d or the system-wide folder, newest by the
 # folder's name whichever root it is under; nothing (status 1) when none.
