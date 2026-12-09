@@ -255,9 +255,15 @@ case "$GPU_VENDOR" in
       int8)
         export PROTON_FSR4_RDNA3_UPGRADE="${PROTON_FSR4_RDNA3_UPGRADE:-1}"
         export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+        export FSR4_MODEL="${FSR4_MODEL:-int8}"
+        case ",${DXIL_SPIRV_CONFIG:-}," in
+          *,wmma_rdna3_workaround,*) ;;
+          ,,) export DXIL_SPIRV_CONFIG="wmma_rdna3_workaround" ;;
+          *) export DXIL_SPIRV_CONFIG="${DXIL_SPIRV_CONFIG},wmma_rdna3_workaround" ;;
+        esac
         ;;
       off|none|3.1)
-        unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE
+        unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE FSR4_MODEL
         ;;
       fp8|"")
         if larp_proton_has_fsr4 "$PROTON_DIR"; then
