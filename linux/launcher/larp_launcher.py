@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import shlex
 import sys
 import time
@@ -290,11 +291,11 @@ QDialog QPushButton, QMessageBox QPushButton { background: #302835; color: #f5ee
 QDialog QPushButton:hover, QMessageBox QPushButton:hover { background: #493246; border-color: #ff68b2; }
 QProgressBar { background: #302835; border: 1px solid #665465; border-radius: 4px; max-height: 10px; min-height: 10px; }
 QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ff5c8a, stop:1 #ffa14d); border-radius: 3px; }
-QSlider::groove:horizontal { background: #302835; border: 1px solid #665465; height: 6px; border-radius: 3px; }
+QSlider::groove:horizontal { background: #302835; border: 1px solid #665465; height: 8px; border-radius: 4px; }
 QSlider::sub-page:horizontal { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ff5c8a, stop:1 #ffa14d); border-radius: 3px; }
-QSlider::handle:horizontal { background: #f5eef4; border: 2px solid #ff5c8a; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
+QSlider::handle:horizontal { background: #f5eef4; border: 2px solid #ff5c8a; width: 18px; height: 18px; margin: -7px 0; border-radius: 9px; }
 QSlider::handle:horizontal:hover { background: #ffffff; border-color: #ffa14d; }
-QLabel#sliderBadge { color: #ffbcd2; font-weight: 600; min-width: 132px; }
+QLabel#sliderBadge { color: #ffbcd2; font-size: 11pt; font-weight: 600; min-width: 105px; }
 QLabel#wordmark { font-size: 20pt; font-weight: 800; font-style: italic; letter-spacing: 2px; color: #ff68b2; }
 QLabel#wordmarksub { font-size: 8pt; font-weight: 600; letter-spacing: 3px; color: rgba(212,218,241,0.58); }
 QPushButton#nav { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 8px 2px;
@@ -305,13 +306,13 @@ QLabel#herotitle { font-size: 30pt; font-weight: 800; color: #ffffff; }
 QLabel#herosub { font-size: 11pt; color: rgba(255,255,255,0.78); }
 QLabel#pagetitle { font-size: 20pt; font-weight: 700; color: #ffffff; }
 QLabel#pagesub { color: rgba(255,255,255,0.65); }
-QLabel#group { font-size: 8.5pt; font-weight: 700; color: rgba(255,255,255,0.55); letter-spacing: 2px; }
-QLabel#rowtitle { font-size: 10.5pt; color: #f1f2f4; font-weight: 500; }
-QLabel#rowdesc { font-size: 9pt; color: rgba(255,255,255,0.55); }
+QLabel#group { font-size: 9.5pt; font-weight: 700; color: rgba(255,255,255,0.55); letter-spacing: 2px; }
+QLabel#rowtitle { font-size: 11.5pt; color: #f1f2f4; font-weight: 500; }
+QLabel#rowdesc { font-size: 10pt; color: rgba(255,255,255,0.55); }
 QFrame#rows { background: rgba(14,15,20,0.82); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; }
 QFrame#divider { background: rgba(255,255,255,0.07); max-height: 1px; min-height: 1px; border: none; }
 QComboBox, QLineEdit { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14); border-radius: 4px;
-    padding: 6px 28px 6px 10px; min-height: 22px; min-width: 180px; }
+    padding: 8px 28px 8px 10px; min-height: 24px; min-width: 180px; font-size: 11pt; }
 QComboBox:hover, QLineEdit:hover { border-color: rgba(255,255,255,0.32); }
 QComboBox:focus, QLineEdit:focus { border-color: """ + ACCENT + """; }
 QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; width: 26px; border: none;
@@ -337,10 +338,25 @@ QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical { background: rgba(255,255,255,0.2); border-radius: 4px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
 QCheckBox { spacing: 8px; color: #eef0f3; font-weight: 600; }
-QCheckBox::indicator { width: 18px; height: 18px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.06); }
+QCheckBox::indicator { width: 22px; height: 22px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.06); }
 QCheckBox::indicator:hover { border-color: """ + ACCENT + """; }
 QCheckBox::indicator:checked { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 """ + ACCENT + """, stop:1 """ + ACCENT2 + """); border-color: """ + ACCENT + """; }
 QStackedWidget, QWidget#page { background: transparent; }
+/* Compact, square panels and restrained pink accents from the launcher design. */
+QLabel#wordmark { font-size: 13pt; font-style: normal; letter-spacing: 3px; color: #ececf0; }
+QLabel#wordmarksub, QLabel#rowdesc { color: #86868f; }
+QLabel#group { color: #ff5c8a; }
+QFrame#rows { background: rgba(19,19,23,0.86); border-radius: 0; }
+QComboBox, QLineEdit { background: #0b0b0e; border: 1px solid #24242b; border-radius: 0; }
+QPushButton#ghost, QLabel#chip, QPlainTextEdit { border-radius: 0; }
+QCheckBox::indicator { border-radius: 0; }
+QCheckBox::indicator:checked { background: #ff5c8a; border-color: #ff5c8a; }
+QCheckBox::indicator:indeterminate { background: #86868f; border-color: #86868f; }
+QToolTip { color: #ececf0; background-color: #24242b; border: 1px solid #686875; padding: 5px; }
+QMenu { color: #ececf0; background-color: #24242b; border: 1px solid #686875; padding: 4px; }
+QMenu::item { color: #ececf0; background-color: transparent; padding: 6px 24px; }
+QMenu::item:selected { color: #0b0b0e; background-color: #ff5c8a; }
+QMenu::item:disabled { color: #86868f; }
 """
 
 
@@ -410,6 +426,36 @@ def fg_mode_options(arch: str, generator: str) -> list[str]:
     if (arch == "nvidia" and gen == "dlss") or gen == "xefg":
         return ["2x", "3x", "4x", "off"]
     return ["2x", "off"]
+
+
+def low_latency_options(arch: str, generator: str, fg_on: bool = True) -> list[tuple[str, str]]:
+    """Returns Low Latency choices with the best backend recommended for the active GPU & Frame Generator."""
+    gen = generator.lower()
+    if gen == "auto":
+        gen = "dlss" if arch == "nvidia" else "fsr"
+    is_amd = arch in ("rdna4", "rdna3", "rdna2", "amd")
+    if fg_on and gen == "xefg":
+        rec = "xell"
+        rec_name = "Intel XeLL"
+    elif arch == "nvidia" or (fg_on and gen == "dlss"):
+        rec = "nvapi"
+        rec_name = "NVIDIA Reflex"
+    else:
+        # Default & recommended on AMD and Intel (both FSR FG and XeFG).
+        rec = "xell"
+        rec_name = "Intel XeLL"
+
+    opts: list[tuple[str, str]] = [(f"Auto ({rec_name} — Recommended)", "auto")]
+    if is_amd:
+        backends = [("Intel XeLL", "xell"), ("AMD Anti-Lag 2", "antilag2")]
+    elif arch == "nvidia":
+        backends = [("NVIDIA Reflex", "nvapi"), ("Intel XeLL", "xell")]
+    else:
+        backends = [("Intel XeLL", "xell")]
+    for lbl, val in backends:
+        opts.append((f"{lbl} (Recommended)" if val == rec else lbl, val))
+    opts.append(("Off", "off"))
+    return opts
 
 
 def fsr4_model_options(arch: str) -> list[tuple[str, str]]:
@@ -522,7 +568,7 @@ class LauncherConfig:
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
-    low_latency: bool = True
+    low_latency: str = "auto"
     frame_rate: str = ""
     console: str = "series-x"
     texture_detail: str = "full"
@@ -616,10 +662,17 @@ class LauncherConfig:
         if cfg.fsr_fg_version.lower() == "default":
             cfg.fsr_fg_version = ""
         reflex_raw = raw.pop("LARP_REFLEX", None)
-        if reflex_raw is None:
-            cfg.low_latency = True
+        ll_raw = raw.pop("LARP_LOW_LATENCY", "").strip().lower()
+        if reflex_raw is not None and reflex_raw.strip().lower() in ("off", "0", "false", "no"):
+            cfg.low_latency = "off"
+        elif ll_raw in ("antilag2", "antilag"):
+            cfg.low_latency = "antilag2"
+        elif ll_raw == "xell":
+            cfg.low_latency = "xell"
+        elif ll_raw in ("nvapi", "reflex"):
+            cfg.low_latency = "nvapi"
         else:
-            cfg.low_latency = reflex_raw.strip().lower() not in ("off", "0", "false", "no")
+            cfg.low_latency = "auto"
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
         cfg.console = raw.pop("LARP_CONSOLE", "").strip().lower() or "series-x"
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
@@ -678,7 +731,15 @@ class LauncherConfig:
             env["LARP_FSR_FG_VERSION"] = self.fsr_fg_version
         else:
             env.pop("LARP_FSR_FG_VERSION", None)
-        env["LARP_REFLEX"] = "on" if self.low_latency else "off"
+        if self.low_latency == "off":
+            env["LARP_REFLEX"] = "off"
+            env.pop("LARP_LOW_LATENCY", None)
+        else:
+            env["LARP_REFLEX"] = "on"
+            if self.low_latency in ("antilag2", "xell", "nvapi"):
+                env["LARP_LOW_LATENCY"] = self.low_latency
+            else:
+                env.pop("LARP_LOW_LATENCY", None)
         if self.frame_rate:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
@@ -786,6 +847,53 @@ def detect_non_default_settings(cfg: LauncherConfig, path: Path | None = None) -
         elif k in ("LARP_ASYNC_COMPUTE", "LARP_RECOMP", "LARP_PIPELINE_BLOBS", "LARP_REBAR_FED_HEAP", "VKD3D_CONFIG"):
             diffs.append(f"Override {k}={v}")
     return diffs
+
+
+def process_stat(pid: int) -> tuple[int, int] | None:
+    """Return parent PID and start time, excluding processes that have exited."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        fields = stat[stat.rfind(")") + 2:].split()
+        if fields[0] == "Z":
+            return None
+        return int(fields[1]), int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def process_tree(root: int) -> list[tuple[int, int]]:
+    children: dict[int, list[int]] = {}
+    starts: dict[int, int] = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            pid = int(entry.name)
+            stat = process_stat(pid)
+            if stat:
+                parent, starts[pid] = stat
+                children.setdefault(parent, []).append(pid)
+    if root not in starts:
+        return []
+    tree: list[tuple[int, int]] = []
+    pending = [root]
+    while pending:
+        pid = pending.pop()
+        tree.append((pid, starts[pid]))
+        pending.extend(children.get(pid, []))
+    return tree
+
+
+def signal_process_tree(tree: list[tuple[int, int]], sig: int) -> int:
+    sent = 0
+    for pid, start in reversed(tree):
+        stat = process_stat(pid)
+        if stat is None or stat[1] != start:
+            continue
+        try:
+            os.kill(pid, sig)
+            sent += 1
+        except (ProcessLookupError, PermissionError):
+            pass
+    return sent
 
 
 def run_selftest() -> int:
@@ -941,6 +1049,7 @@ def run_gui() -> int:
         QComboBox,
         QFileDialog,
         QFrame,
+        QGridLayout,
         QHBoxLayout,
         QLabel,
         QLineEdit,
@@ -1127,6 +1236,10 @@ def run_gui() -> int:
             self.update()
             super().hidePopup()
 
+        def wheelEvent(self, event: object) -> None:
+            # Let the settings page scroll instead of changing a hovered value.
+            event.ignore()
+
         def paintEvent(self, event: object) -> None:
             super().paintEvent(event)
             p = QPainter(self)
@@ -1206,7 +1319,7 @@ def run_gui() -> int:
 
             # PLAY: #ff5c8a -> #ffa14d | STOP: #7a1c38 -> #ff5c8a (same neon palette)
             c0_play = QColor("#ff7aa0" if self._hover else ACCENT)
-            c1_play = QColor("#ffb56e" if self._hover else ACCENT2)
+            c1_play = QColor("#ff7aa0" if self._hover else ACCENT)
             c0_stop = QColor("#9e2248" if self._hover else "#7a1c38")
             c1_stop = QColor("#ff7aa0" if self._hover else ACCENT)
 
@@ -1215,7 +1328,7 @@ def run_gui() -> int:
             grad.setColorAt(1.0, self._lerp_color(c1_play, c1_stop, t))
 
             path = QPainterPath()
-            path.addRoundedRect(rect, 4.0, 4.0)
+            path.addRect(rect)
             p.fillPath(path, grad)
 
             if t > 0.01:
@@ -1281,23 +1394,31 @@ def run_gui() -> int:
             self.box.setSpacing(0)
             self._items: list[tuple[QFrame | None, QWidget]] = []
 
-        def add(self, title: str, desc: str, control: QWidget) -> QWidget:
+        def add(self, title: str, desc: str, control: QWidget, note: str = "", stacked: bool = False) -> QWidget:
             divider: QFrame | None = None
             if self._items:
                 divider = QFrame()
                 divider.setObjectName("divider")
                 self.box.addWidget(divider)
             row = QWidget()
+            row.setMinimumHeight(62)
             h = QHBoxLayout(row)
-            h.setContentsMargins(18, 11, 18, 11)
+            h.setContentsMargins(16, 10, 16, 10)
             text = QVBoxLayout()
             text.setSpacing(2)
             text.addWidget(label(title, "rowtitle"))
+            if note:
+                text.addWidget(label(note, "rowdesc", True))
             if desc:
-                text.addWidget(label(desc, "rowdesc", True))
-            h.addLayout(text, 1)
-            h.addSpacing(24)
-            h.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
+                row.setToolTip(desc)
+                control.setToolTip(desc)
+            if stacked:
+                text.addWidget(control)
+                h.addLayout(text, 1)
+            else:
+                h.addLayout(text, 1)
+                h.addSpacing(12)
+                h.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
             self.box.addWidget(row)
             self._items.append((divider, row))
             return row
@@ -1315,9 +1436,8 @@ def run_gui() -> int:
     def make_page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayout]:
         inner = QWidget()
         inner.setObjectName("page")
-        inner.setMaximumWidth(920)
         v = QVBoxLayout(inner)
-        v.setContentsMargins(48, 24, 48, 30)
+        v.setContentsMargins(14, 12, 14, 14)
         v.setSpacing(8)
         v.addWidget(label(title, "pagetitle"))
         v.addWidget(label(subtitle, "pagesub", True))
@@ -1326,6 +1446,10 @@ def run_gui() -> int:
         area.setWidgetResizable(True)
         area.setWidget(inner)
         return area, v
+
+    class NoWheelSlider(QSlider):
+        def wheelEvent(self, event: object) -> None:
+            event.ignore()
 
     class SteppedSlider(QWidget):
         """Horizontal stepped slider with tick marks and a live tier-name label."""
@@ -1336,14 +1460,14 @@ def run_gui() -> int:
             lay = QHBoxLayout(self)
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(10)
-            self.slider = QSlider(Qt.Horizontal)
+            self.slider = NoWheelSlider(Qt.Horizontal)
             self.slider.setMinimum(0)
             self.slider.setMaximum(max(0, len(self._choices) - 1))
             self.slider.setSingleStep(1)
             self.slider.setPageStep(1)
             self.slider.setTickInterval(1)
             self.slider.setTickPosition(QSlider.TicksBelow)
-            self.slider.setFixedWidth(180)
+            self.slider.setFixedWidth(160)
             self.slider.setCursor(Qt.PointingHandCursor)
             self.badge = QLabel()
             self.badge.setObjectName("sliderBadge")
@@ -1373,6 +1497,56 @@ def run_gui() -> int:
             self.slider.blockSignals(False)
             self._refresh_badge(idx)
 
+    class EffectSwitch(QCheckBox):
+        """Keep an untouched title default intact until the user changes it."""
+
+        def __init__(self, initial: str, title_default_unknown: bool = False) -> None:
+            super().__init__()
+            self._title_default_unknown = title_default_unknown
+            self.set_value(initial)
+            self.toggled.connect(self._changed)
+
+        def set_value(self, value: str) -> None:
+            self.blockSignals(True)
+            self._value = value
+            if value == "default" and self._title_default_unknown:
+                self.setCheckState(Qt.PartiallyChecked)
+            else:
+                self.setChecked(value != "off")
+            self.setText("Game default" if value == "default" and self._title_default_unknown
+                         else "On" if self.isChecked() else "Off")
+            self.blockSignals(False)
+
+        def nextCheckState(self) -> None:
+            # A title-controlled default is unknown, not an asserted on state.
+            # Once touched, the control switches only between on and off.
+            self.setChecked(False if self._value == "default" and self._title_default_unknown
+                            else not self.isChecked())
+
+        def _changed(self, checked: bool) -> None:
+            self._value = "on" if checked else "off"
+            self.setText("On" if checked else "Off")
+
+        def current_data(self) -> str:
+            return self._value
+
+    class ChoiceControl(ComboBox):
+        def __init__(self, choices: list[tuple[str, str]], initial: str) -> None:
+            super().__init__()
+            for name, value in choices:
+                self.addItem(name, value)
+            self.set_value(initial)
+
+        def current_data(self) -> str:
+            return str(self.currentData())
+
+        def set_value(self, value: str) -> None:
+            self.blockSignals(True)
+            index = self.findData(value)
+            if index >= 0:
+                self.setCurrentIndex(index)
+            self.blockSignals(False)
+
     def group(v: QVBoxLayout, name: str) -> Rows:
         v.addSpacing(8)
         v.addWidget(label(name.upper(), "group"))
@@ -1381,8 +1555,60 @@ def run_gui() -> int:
         v.addWidget(rows)
         return rows
 
+    class SettingsGrid(QWidget):
+        """Reflow the existing settings sections as the window gets narrower."""
+
+        def __init__(self, columns: list[QWidget]) -> None:
+            super().__init__()
+            self.setObjectName("page")
+            self.columns = columns
+            self.grid = QGridLayout(self)
+            self.grid.setContentsMargins(20, 18, 20, 18)
+            self.grid.setSpacing(14)
+            self.per_row = 0
+            self.column_containers: list[QWidget] = []
+            self.arrange(1)
+
+        def resizeEvent(self, event: object) -> None:
+            width = max(col.minimumSizeHint().width() for col in self.columns)
+            count = max(1, min(len(self.columns), (self.width() - 40 + 14) // (width + 14)))
+            self.arrange(count)
+            super().resizeEvent(event)
+
+        def arrange(self, count: int) -> None:
+            if count == self.per_row:
+                return
+            self.per_row = count
+            for col in self.columns:
+                col.setParent(self)
+            for container in self.column_containers:
+                self.grid.removeWidget(container)
+                container.deleteLater()
+            self.column_containers.clear()
+            # Keep System just below the short Display section, rather than
+            # waiting for the much taller Graphics section in the same row.
+            groups = {
+                1: [[0, 3, 1, 2]],
+                2: [[0, 3], [1, 2]],
+                3: [[0, 3], [1], [2]],
+                4: [[0], [1], [2], [3]],
+            }[count]
+            for index, group_indices in enumerate(groups):
+                container = QWidget()
+                column = QVBoxLayout(container)
+                column.setContentsMargins(0, 0, 0, 0)
+                column.setSpacing(14)
+                for group_index in group_indices:
+                    column.addWidget(self.columns[group_index])
+                column.addStretch(1)
+                self.grid.addWidget(container, 0, index)
+                self.column_containers.append(container)
+            for index in range(len(self.columns)):
+                self.grid.setColumnStretch(index, 1 if index < count else 0)
+
     class UpdateCheckWorker(QThread):
         found = Signal(dict)
+        failed = Signal(str)
 
         def __init__(self, current: str) -> None:
             super().__init__()
@@ -1395,8 +1621,8 @@ def run_gui() -> int:
                 rel = updater.latest()
                 if updater.is_newer(self.current, rel["version"]):
                     self.found.emit(rel)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.failed.emit(str(exc))
 
     class UpdateInstallWorker(QThread):
         done = Signal(str)
@@ -1421,7 +1647,7 @@ def run_gui() -> int:
             super().__init__()
             self.version = os.environ.get("LARP_VERSION", "dev")
             self.setWindowTitle(f"larp-xmem ({self.version})")
-            self.resize(1020, 680)
+            self.resize(1320, 770)
             icon_path = HERE / "larp-xmem.svg"
             if icon_path.is_file():
                 self.setWindowIcon(QIcon(str(icon_path)))
@@ -1439,6 +1665,9 @@ def run_gui() -> int:
                     self.cfg.resolution = "1920x1080"
             self.proc: QProcess | None = None
             self._launch_after_setup = False
+            self._stopping = False
+            self._stop_tree: list[tuple[int, int]] = []
+            self._stopped_exit_code: int | None = None
 
             self.bg = Backdrop(self.cfg.game_exe)
             self.setCentralWidget(self.bg)
@@ -1460,7 +1689,7 @@ def run_gui() -> int:
             self.nav_group = QButtonGroup(self)
             self.nav_group.setExclusive(True)
             self.stack = QStackedWidget()
-            for idx, name in enumerate(["PLAY", "DISPLAY", "GRAPHICS", "SYSTEM"]):
+            for idx, name in enumerate(["PLAY", "SETTINGS", "LIVE OUTPUT"]):
                 btn = QPushButton(name)
                 btn.setObjectName("nav")
                 btn.setCheckable(True)
@@ -1485,7 +1714,8 @@ def run_gui() -> int:
             hv.setContentsMargins(56, 48, 56, 44)
             hv.setSpacing(14)
             hv.addStretch(2)
-            hv.addWidget(label("Ready to play", "herotitle"))
+            self.hero_title = label("Ready to play", "herotitle")
+            hv.addWidget(self.hero_title)
 
             self.chips_row = QHBoxLayout()
             self.chips_row.setSpacing(8)
@@ -1507,7 +1737,6 @@ def run_gui() -> int:
             self.update_btn.setObjectName("ghost")
             self.update_btn.setVisible(False)
             self.update_btn.clicked.connect(self._install_update)
-            actions.addWidget(self.play_btn)
             actions.addWidget(self.add_steam_btn)
             actions.addWidget(self.setup_btn)
             actions.addWidget(self.update_btn)
@@ -1515,13 +1744,10 @@ def run_gui() -> int:
             hv.addLayout(actions)
 
             self.status_lbl = label(f"Config: {CONFIG_PATH}", "status")
-            hv.addWidget(self.status_lbl)
             self.progress = QProgressBar()
             self.progress.setRange(0, 0)
             self.progress.setTextVisible(False)
-            self.progress.setMaximumWidth(420)
             self.progress.setVisible(False)
-            hv.addWidget(self.progress)
             self.stack.addWidget(hero)
 
             # Page 1: Display
@@ -1638,7 +1864,6 @@ def run_gui() -> int:
             g_uw.add("HUD Scale", "Scale HUD size on ultrawide displays.", self.hud_scale_cb)
             dv.addWidget(self.uw_section)
             dv.addStretch(1)
-            self.stack.addWidget(disp_area)
 
             # Page 2: Graphics
             gfx_area, gv = make_page("Graphics", "Upscaling, frame generation, ray tracing & quality presets, and memory.")
@@ -1735,17 +1960,27 @@ def run_gui() -> int:
             self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fsr_fg_ver_row = self.g_up.add("FSR FG Version", "Pin FSR frame generation version (3.1 or 4.0).", self.fsr_fg_ver_cb)
 
-            self.low_latency_cb = QCheckBox("Enable")
-            self.low_latency_cb.setChecked(self.cfg.low_latency)
-            self.low_latency_cb.stateChanged.connect(self._on_setting_changed)
-            self.g_up.add(
-                "Low Latency (XeLL / Reflex)",
-                "Intel XeLL (AMD/Intel) or NVIDIA Reflex pre-tick sleep (LARP_REFLEX). On by default.",
+            self._ll_options = low_latency_options(
+                self.gpu_arch,
+                self.cfg.frame_generator or "auto",
+                self.cfg.frame_gen != "off",
+            )
+            self.low_latency_cb = ComboBox()
+            for lbl, val in self._ll_options:
+                self.low_latency_cb.addItem(lbl, val)
+            ll_val = self.cfg.low_latency or "auto"
+            ll_idx = next((i for i, (_, v) in enumerate(self._ll_options) if v == ll_val), 0)
+            self.low_latency_cb.setCurrentIndex(ll_idx)
+            self.low_latency_cb.currentIndexChanged.connect(self._on_setting_changed)
+            self.low_latency_row = self.g_up.add(
+                "Low Latency",
+                "Pre-tick latency reduction (LARP_REFLEX / LARP_LOW_LATENCY). Auto picks the best backend for your GPU & Frame Generator.",
                 self.low_latency_cb,
             )
 
             # Card 2: Ray Tracing & Quality (writes to settings.ini)
-            g_rt = group(gv, "Ray Tracing & Quality")
+            quality_area, qv = make_page("Quality", "Ray tracing, post-processing, camera, and game profile.")
+            g_rt = group(qv, "Ray Tracing & Quality")
             self._title_rt_vals = read_title_settings(self.cfg.larp_home)
             preset_choices = [(lbl, pid) for lbl, pid, _ in GRAPHICS_PRESETS]
             cur_preset = match_graphics_preset(self._title_rt_vals)
@@ -1758,18 +1993,29 @@ def run_gui() -> int:
                 "Left = highest FPS (Light RT), Right = Console Default (stock Series X / S). Saved to settings.ini.",
                 self.preset_slider,
             )
-            self.rt_sliders: dict[str, SteppedSlider] = {}
+            self.rt_sliders: dict[str, SteppedSlider | ChoiceControl] = {}
             for key, lbl, desc, choices in TITLE_RT_KEYS:
                 cur_val = self._title_rt_vals.get(key, "default")
-                sl = SteppedSlider(choices, cur_val)
-                sl.slider.valueChanged.connect(self._on_rt_setting_changed)
+                if choices is RT_SWITCH_CHOICES:
+                    sl = ChoiceControl(choices, cur_val)
+                    sl.currentIndexChanged.connect(self._on_rt_setting_changed)
+                else:
+                    sl = SteppedSlider(choices, cur_val)
+                    sl.slider.valueChanged.connect(self._on_rt_setting_changed)
                 self.rt_sliders[key] = sl
                 g_rt.add(lbl, desc, sl)
 
             # Card 3: Post-FX & Camera FOV (writes to settings.ini [picture])
-            g_fx = group(gv, "Post-FX & Camera (FOV)")
-            self.picture_sliders: dict[str, SteppedSlider] = {}
-            for key, lbl, desc, choices in TITLE_POSTFX_KEYS + TITLE_FOV_KEYS:
+            g_fx = group(qv, "Post-FX & Camera (FOV)")
+            self.picture_sliders: dict[str, SteppedSlider | EffectSwitch] = {}
+            for key, lbl, desc, choices in TITLE_POSTFX_KEYS:
+                cur_val = self._title_rt_vals.get(key, "default")
+                switch = EffectSwitch(cur_val, title_default_unknown=key == "motion_blur")
+                switch.toggled.connect(self._on_picture_setting_changed)
+                self.picture_sliders[key] = switch
+                default_note = "Console default: on." if key != "motion_blur" else "Console default: controlled by the game."
+                g_fx.add(lbl, f"{desc} {default_note}", switch, note=default_note)
+            for key, lbl, desc, choices in TITLE_FOV_KEYS:
                 cur_val = self._title_rt_vals.get(key, "default")
                 sl = SteppedSlider(choices, cur_val)
                 sl.slider.valueChanged.connect(self._on_picture_setting_changed)
@@ -1777,7 +2023,7 @@ def run_gui() -> int:
                 g_fx.add(lbl, desc, sl)
 
             # Card 3: Memory & Controls
-            g_qual = group(gv, "Memory & Controls")
+            g_qual = group(qv, "Memory & Controls")
             self.console_cb = ComboBox()
             for lbl, val in CONSOLE_PROFILES:
                 self.console_cb.addItem(lbl, val)
@@ -1809,7 +2055,7 @@ def run_gui() -> int:
 
             self._sync_contextual_visibility()
             gv.addStretch(1)
-            self.stack.addWidget(gfx_area)
+            qv.addStretch(1)
 
             # Page 2: System
             log_area, lv = make_page("System", "Game & runtime locations, Proton selection, setup repair, and live console.")
@@ -1819,33 +2065,33 @@ def run_gui() -> int:
             gh = QHBoxLayout(game_wrap)
             gh.setContentsMargins(0, 0, 0, 0)
             self.game_edit = QLineEdit(self.cfg.game_exe)
-            self.game_edit.setMinimumWidth(300)
+            self.game_edit.setMinimumWidth(100)
             self.game_edit.textChanged.connect(self._on_game_changed)
             browse_btn = QPushButton("Browse…")
             browse_btn.setObjectName("ghost")
             browse_btn.clicked.connect(self._browse_game)
             gh.addWidget(self.game_edit)
             gh.addWidget(browse_btn)
-            p_paths.add("Game Executable", "Path to your Xbox Series title executable (also loads backdrop art).", game_wrap)
+            p_paths.add("Game Executable", "Path to your Xbox Series title executable (also loads backdrop art).", game_wrap, stacked=True)
 
             home_wrap = QWidget()
             hh = QHBoxLayout(home_wrap)
             hh.setContentsMargins(0, 0, 0, 0)
             self.home_edit = QLineEdit(self.cfg.larp_home)
-            self.home_edit.setMinimumWidth(300)
+            self.home_edit.setMinimumWidth(100)
             self.home_edit.textChanged.connect(self._on_home_changed)
             home_browse = QPushButton("Browse…")
             home_browse.setObjectName("ghost")
             home_browse.clicked.connect(self._browse_home)
             hh.addWidget(self.home_edit)
             hh.addWidget(home_browse)
-            p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", home_wrap)
+            p_paths.add("Runtime Home (LARP_HOME)", "Prefix, shader cache, and play.log folder.", home_wrap, stacked=True)
 
             proton_wrap = QWidget()
             ph = QHBoxLayout(proton_wrap)
             ph.setContentsMargins(0, 0, 0, 0)
             self.proton_cb = ComboBox()
-            self.proton_cb.setMinimumWidth(280)
+            self.proton_cb.setMinimumWidth(100)
             self._populate_protons(self.cfg.proton_path)
             self.proton_cb.currentIndexChanged.connect(self._on_setting_changed)
             proton_browse = QPushButton("Custom…")
@@ -1853,7 +2099,7 @@ def run_gui() -> int:
             proton_browse.clicked.connect(self._browse_proton)
             ph.addWidget(self.proton_cb)
             ph.addWidget(proton_browse)
-            p_paths.add("Proton Build", "GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap)
+            p_paths.add("Proton Build", "GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap, stacked=True)
 
             # System wrappers (only shown for tools detected on PATH)
             import shutil
@@ -1864,7 +2110,7 @@ def run_gui() -> int:
             self.gamescope_cb: QCheckBox | None = None
             self.gamescope_args_edit: QLineEdit | None = None
             self.gamescope_args_row: QWidget | None = None
-            self.p_wrap_group: SettingsGroup | None = None
+            self.p_wrap_group: Rows | None = None
             has_mh = shutil.which("mangohud") is not None
             has_gm = shutil.which("gamemoderun") is not None
             has_gp = shutil.which("game-performance") is not None
@@ -1935,14 +2181,44 @@ def run_gui() -> int:
             save_row.addStretch(1)
             lv.addLayout(save_row)
 
-            lv.addSpacing(8)
-            lv.addWidget(label("LIVE OUTPUT", "group"))
             self.log_view = QPlainTextEdit()
             self.log_view.setReadOnly(True)
             self.log_view.setMinimumHeight(200)
             self.log_view.setMaximumBlockCount(1500)
-            lv.addWidget(self.log_view, 1)
-            self.stack.addWidget(log_area)
+            settings = QScrollArea()
+            settings.setWidgetResizable(True)
+            settings.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            settings.setWidget(SettingsGrid([disp_area.takeWidget(), gfx_area.takeWidget(), quality_area.takeWidget(), log_area.takeWidget()]))
+            self.stack.addWidget(settings)
+
+            output = QWidget()
+            output.setObjectName("page")
+            output_layout = QVBoxLayout(output)
+            output_layout.setContentsMargins(20, 18, 20, 18)
+            output_layout.addWidget(self.log_view, 1)
+            output_actions = QHBoxLayout()
+            output_actions.addStretch(1)
+            copy_btn = QPushButton("Copy")
+            copy_btn.setObjectName("ghost")
+            copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(self.log_view.toPlainText()))
+            clear_btn = QPushButton("Clear")
+            clear_btn.setObjectName("ghost")
+            clear_btn.clicked.connect(self.log_view.clear)
+            output_actions.addWidget(copy_btn)
+            output_actions.addWidget(clear_btn)
+            output_layout.addLayout(output_actions)
+            self.stack.addWidget(output)
+
+            footer = QFrame()
+            footer.setObjectName("footer")
+            footer_layout = QVBoxLayout(footer)
+            footer_layout.setContentsMargins(24, 0, 20, 12)
+            footer_layout.addWidget(self.progress)
+            footer_row = QHBoxLayout()
+            footer_row.addWidget(self.status_lbl, 1)
+            footer_row.addWidget(self.play_btn)
+            footer_layout.addLayout(footer_row)
+            root.addWidget(footer)
 
             self._ready_for_autosave = True
             self._pending_update: dict[str, str] | None = None
@@ -2005,7 +2281,11 @@ def run_gui() -> int:
                 return
             self._upd_check = UpdateCheckWorker(self.version)
             self._upd_check.found.connect(self._on_update_found)
+            self._upd_check.failed.connect(self._on_update_check_failed)
             self._upd_check.start()
+
+        def _on_update_check_failed(self, err: str) -> None:
+            self.status_lbl.setText(f"Update check failed: {err}")
 
         def _on_update_found(self, rel: dict[str, str]) -> None:
             self._pending_update = rel
@@ -2065,6 +2345,17 @@ def run_gui() -> int:
             self.g_up.set_row_visible(self.sharp_row, upscaler != "off")
             self.g_up.set_row_visible(self.fg_gen_row, fg_on)
             self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
+            ll_opts = low_latency_options(self.gpu_arch, effective_gen, fg_on)
+            if ll_opts != getattr(self, "_ll_options", None):
+                cur_ll = str(self.low_latency_cb.currentData() or "auto")
+                self.low_latency_cb.blockSignals(True)
+                self.low_latency_cb.clear()
+                for lbl, val in ll_opts:
+                    self.low_latency_cb.addItem(lbl, val)
+                ll_idx = next((i for i, (_, v) in enumerate(ll_opts) if v == cur_ll), 0)
+                self.low_latency_cb.setCurrentIndex(ll_idx)
+                self.low_latency_cb.blockSignals(False)
+                self._ll_options = ll_opts
             if getattr(self, "p_wrap_group", None) is not None and getattr(self, "gamescope_args_row", None) is not None:
                 self.p_wrap_group.set_row_visible(
                     self.gamescope_args_row,
@@ -2180,11 +2471,23 @@ def run_gui() -> int:
 
         def _on_game_changed(self, text: str) -> None:
             self.bg.set_game_art(text.strip())
+            self.hero_title.setText("Ready to play" if Path(text.strip()).expanduser().is_file() else "No game selected")
             self._sync_steam_btn()
             self._on_setting_changed()
 
         def _on_home_changed(self, _text: str) -> None:
             self._sync_setup_state()
+            if getattr(self, "_ready_for_autosave", False):
+                values = read_title_settings(self.home_edit.text().strip() or self.cfg.larp_home)
+                for key, control in self.rt_sliders.items():
+                    control.set_value(values.get(key, "default"))
+                for key, control in self.picture_sliders.items():
+                    control.set_value(values.get(key, "default"))
+                preset = match_graphics_preset(values)
+                if preset == "custom":
+                    self.preset_slider.set_custom_label("Custom")
+                else:
+                    self.preset_slider.set_value(preset)
             self._on_setting_changed()
 
         def _sync_setup_state(self) -> None:
@@ -2197,9 +2500,14 @@ def run_gui() -> int:
 
         def _switch_page(self, idx: int) -> None:
             self.stack.setCurrentIndex(idx)
+            button = self.nav_group.button(idx)
+            if button:
+                button.setChecked(True)
             self.bg.set_dim(0.0 if idx == 0 else 0.65)
 
         def _sync_chips(self) -> None:
+            exe = self.game_edit.text().strip()
+            self.hero_title.setText("Ready to play" if exe and Path(exe).expanduser().is_file() else "No game selected")
             while self.chips_row.count():
                 item = self.chips_row.takeAt(0)
                 if item.widget():
@@ -2271,7 +2579,7 @@ def run_gui() -> int:
             else:
                 self.cfg.frame_generator = gen_choice
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
-            self.cfg.low_latency = self.low_latency_cb.isChecked()
+            self.cfg.low_latency = str(self.low_latency_cb.currentData() or "auto")
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.console = str(self.console_cb.currentData() or "series-x")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
@@ -2354,20 +2662,38 @@ def run_gui() -> int:
 
         def _run_setup(self) -> None:
             self._launch_after_setup = False
-            # Switch to System so any setup messages or action steps are visible live.
-            btn = self.nav_group.button(3)
+            # Show setup messages and action steps as they arrive.
+            btn = self.nav_group.button(2)
             if btn:
                 btn.setChecked(True)
-            self._switch_page(3)
+            self._switch_page(2)
             self.progress.setVisible(True)
             self._start_script(LAUNCH_ROOT / "linux/setup.sh", [], "Setting up…")
 
         def _stop(self) -> None:
             self._launch_after_setup = False
-            if self._is_running() and self.proc is not None:
-                self.proc.terminate()
+            if self._is_running() and self.proc is not None and not self._stopping:
+                self._stopping = True
+                self._stop_tree = process_tree(self.proc.processId())
+                if self._stop_tree:
+                    signal_process_tree(self._stop_tree, signal.SIGTERM)
+                else:
+                    self.proc.terminate()
                 self.status_lbl.setText("Stopping…")
-                self.log_view.appendPlainText("Sent terminate signal…")
+                self.play_btn.setEnabled(False)
+                self.log_view.appendPlainText("Stopping the game and its launcher processes…")
+                QTimer.singleShot(3000, self._finish_stop)
+
+        def _finish_stop(self) -> None:
+            signal_process_tree(self._stop_tree, signal.SIGKILL)
+            self._stop_tree = []
+            self._stopping = False
+            if self._stopped_exit_code is not None:
+                code, self._stopped_exit_code = self._stopped_exit_code, None
+                self._on_finished(code)
+                self.status_lbl.setText("Stopped")
+            elif self._is_running() and self.proc is not None:
+                self.proc.kill()
 
         def _on_output(self) -> None:
             if self.proc:
@@ -2376,6 +2702,9 @@ def run_gui() -> int:
                     self.log_view.appendPlainText(data.rstrip())
 
         def _on_finished(self, code: int) -> None:
+            if self._stopping:
+                self._stopped_exit_code = code
+                return
             self.log_view.appendPlainText(f"Process exited with code {code}")
             self.progress.setVisible(False)
             if self._launch_after_setup:
@@ -2384,13 +2713,13 @@ def run_gui() -> int:
                     self._sync_setup_state()
                     self._launch_game()
                     return
-                btn = self.nav_group.button(3)
+                btn = self.nav_group.button(2)
                 if btn:
                     btn.setChecked(True)
-                self._switch_page(3)
+                self._switch_page(2)
             if code != 0:
                 self.log_view.appendPlainText(
-                    "Tip: check the error above. If setup failed, try Repair Setup on the System tab."
+                    "Tip: check the error above. If setup failed, try Repair Setup in Settings."
                 )
             self.play_btn.set_running(False)
             self.play_btn.setEnabled(True)
@@ -2398,7 +2727,7 @@ def run_gui() -> int:
             self.repair_btn.setEnabled(True)
             self._sync_setup_state()
             if code != 0:
-                self.status_lbl.setText(f"Exited with code {code} — see System for details")
+                self.status_lbl.setText(f"Exited with code {code} — see Live Output for details")
 
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)

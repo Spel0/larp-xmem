@@ -40,6 +40,15 @@ python3 -m PyInstaller \
   --add-data "$repo/linux/launcher/larp-xmem.svg:." \
   "$repo/linux/launcher/larp_launcher.py"
 
+# Freeze umu separately so the AppImage does not depend on the host's Python
+# packages. Its entry point restores the host library path before spawning Wine.
+python3 -m PyInstaller \
+  --noconfirm --clean --onedir --name umu-run \
+  --distpath "$work/dist" --workpath "$work/umu-build" --specpath "$work" \
+  --collect-all umu --copy-metadata umu-launcher --collect-submodules Xlib --collect-submodules urllib3 \
+  --add-data "$(python3 -c 'import umu.__main__; print(umu.__main__.__file__)'):umu" \
+  "$repo/linux/appimage/umu-entry.py"
+
 # Prune unused Qt6 runtime extras (translations, QML, unused plugins) to keep the AppImage lean.
 pyside_dir="$work/dist/larp-xmem/_internal/PySide6"
 if [[ -d "$pyside_dir" ]]; then
@@ -51,9 +60,38 @@ if [[ -d "$pyside_dir" ]]; then
 fi
 
 app="$work/AppDir"
-mkdir -p "$app/usr/bin" "$app/usr/linux" "$app/usr/target/x86_64-pc-windows-msvc/release" "$app/usr/target/shader-replace"
+mkdir -p "$app/usr/bin" "$app/usr/libexec" "$app/usr/lib/larp-tools" "$app/usr/linux" "$app/usr/target/x86_64-pc-windows-msvc/release" "$app/usr/target/shader-replace"
 
 cp -a "$work/dist/larp-xmem" "$app/usr/bin/"
+cp -a "$work/dist/umu-run" "$app/usr/libexec/"
+mkdir -p "$app/usr/share/doc/larp-bundled-tools"
+for license in /usr/share/doc/cabextract/copyright /usr/share/doc/libmspack0/copyright; do
+  if [[ -f "$license" ]]; then
+    cp "$license" "$app/usr/share/doc/larp-bundled-tools/$(basename "$(dirname "$license")")-copyright"
+  fi
+done
+cabextract="$(command -v cabextract)" || { echo 'cabextract is required to build the AppImage' >&2; exit 1; }
+cp -L "$cabextract" "$app/usr/bin/cabextract"
+# Debian/Ubuntu link cabextract to libmspack; other builds may link it
+# statically. Do not bundle libc or leak this private library to Wine.
+cab_deps="$(ldd "$cabextract")"
+if [[ "$cab_deps" == *'not found'* ]]; then
+  printf 'Missing cabextract dependency:\n%s\n' "$cab_deps" >&2
+  exit 1
+fi
+mspack="$(printf '%s\n' "$cab_deps" | awk '/libmspack\.so/ {print $3; exit}')"
+if [[ -n "$mspack" ]]; then
+  cp -L "$mspack" "$app/usr/lib/larp-tools/$(basename "$mspack")"
+  patchelf --set-rpath '$ORIGIN/../lib/larp-tools' "$app/usr/bin/cabextract"
+fi
+cat > "$app/usr/bin/umu-run" <<'UMU'
+#!/usr/bin/env bash
+set -eu
+bin_dir="$(cd "$(dirname "$0")" && pwd)"
+export PYINSTALLER_RESET_ENVIRONMENT=1
+exec "$bin_dir/../libexec/umu-run/umu-run" "$@"
+UMU
+chmod +x "$app/usr/bin/umu-run"
 cp "$repo/linux/run.sh" "$repo/linux/setup.sh" "$repo/linux/common.sh" "$app/usr/linux/"
 chmod +x "$app/usr/linux/run.sh" "$app/usr/linux/setup.sh"
 cp "$exe" "$app/usr/target/x86_64-pc-windows-msvc/release/larp.exe"
@@ -65,6 +103,7 @@ set -eu
 root="$(cd "$(dirname "$0")" && pwd)"
 export LARP_LAUNCH_ROOT="$root/usr"
 export LARP_VERSION="@VERSION@"
+export PATH="$root/usr/bin:$PATH"
 case "${1:-}" in
   --play|--run)
     shift
@@ -85,6 +124,32 @@ path.write_text(path.read_text().replace('"@VERSION@"', shlex.quote(os.environ.g
 PYVERSION
 chmod +x "$app/AppRun"
 
+# Fail packaging if either bundled executable cannot start, or if AppRun
+# resolves umu to the host instead of the private copy.
+"$app/usr/bin/umu-run" --version
+"$app/usr/bin/cabextract" --version
+python3 - "$work/smoke.cab" <<'PYCAB'
+import pathlib, struct, sys
+payload = b"bundled cabextract works\n"
+name = b"check.txt\0"
+file_entry = struct.pack("<IIHHHH", len(payload), 0, 0, 0, 0, 0x20) + name
+file_offset = 44
+data_offset = file_offset + len(file_entry)
+data = struct.pack("<IHH", 0, len(payload), len(payload)) + payload
+header = struct.pack("<4sIIIIIBBHHHHH", b"MSCF", 0, data_offset + len(data), 0,
+                     file_offset, 0, 3, 1, 1, 1, 0, 0, 0)
+folder = struct.pack("<IHH", data_offset, 1, 0)
+pathlib.Path(sys.argv[1]).write_bytes(header + folder + file_entry + data)
+PYCAB
+mkdir -p "$work/cab-check"
+"$app/usr/bin/cabextract" -q -d "$work/cab-check" "$work/smoke.cab"
+[[ "$(cat "$work/cab-check/check.txt")" == 'bundled cabextract works' ]]
+setup_check="$(LARP_LINUX_CONFIG=/dev/null LARP_HOME="$work/smoke-home" "$app/AppRun" --setup --check)"
+[[ "$setup_check" == *"umu-run:     $app/usr/bin/umu-run"* ]] || {
+  printf 'AppRun did not select bundled umu-run:\n%s\n' "$setup_check" >&2
+  exit 1
+}
+
 cat > "$app/larp-xmem.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -97,6 +162,7 @@ Terminal=false
 DESKTOP
 
 cp "$repo/linux/launcher/larp-xmem.svg" "$app/larp-xmem.svg"
+ln -s larp-xmem.svg "$app/.DirIcon"
 
 out="${OUTPUT_DIR:-$PWD}"
 mkdir -p "$out"

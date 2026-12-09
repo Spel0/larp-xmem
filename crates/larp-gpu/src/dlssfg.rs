@@ -1689,6 +1689,7 @@ impl Presenting {
             self.retire(Box::new(panel));
         }
         if ran {
+            crate::reflex::fg_frame_type(!matches!(shown, Shown::Kept));
             self.present();
             // The first generated picture is counted when the card has made it
             // (`ShownMeter::anchored`), where the pacer waits for that.

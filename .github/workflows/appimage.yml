@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm python3-pip python3-venv libfuse2t64 patchelf curl unzip
+          sudo apt-get install -y clang lld llvm python3-pip python3-venv libfuse2t64 patchelf curl unzip cabextract
           # Ubuntu installs versioned clang-cl-18 without an unversioned clang-cl symlink.
           command -v clang-cl >/dev/null || sudo ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
           # Install DirectXShaderCompiler (dxc) for replacement shaders (authenticated via gh to avoid 403 rate limits)
@@ -40,6 +40,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/pip" install pyinstaller PySide6-Essentials Pillow
+          # umu-launcher is distributed from its upstream Git repository, not PyPI.
+          "$RUNNER_TEMP/venv/bin/pip" install 'umu-launcher[cli] @ git+https://github.com/Open-Wine-Components/umu-launcher.git@cf3d1b107147480c447ffbfb3f789dc74335074c'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -53,6 +55,9 @@ jobs:
           bash -n linux/*.sh linux/appimage/*.sh
           cargo test --locked -p larp-recomp -p larp-formats -p larp-core -p larp-pe
           python3 linux/launcher/larp_launcher.py --selftest
+          python3 linux/launcher/tests/test_updater.py
+          python3 linux/launcher/tests/test_process_tree.py
+          python3 linux/appimage/tests/test_umu_entry.py
 
       - name: Build larp.exe and replacement shaders
         run: |

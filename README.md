@@ -9,6 +9,7 @@ Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `
 ### Option A: AppImage (No repo clone needed)
 1. Download `LarpXmem-x86_64.AppImage` from [Releases](https://github.com/DekompileDisDih/larp-xmem/releases).
 2. `chmod +x LarpXmem-x86_64.AppImage && ./LarpXmem-x86_64.AppImage`
+   The AppImage includes `umu-run` and `cabextract`; a separate installation of those tools is not required. Proton and the Steam Linux Runtime are still needed; umu can download its runtime on first use.
 3. Pick your game executable & Proton build in **System**, then click **PLAY**
 
 ### Option B: Build from Source

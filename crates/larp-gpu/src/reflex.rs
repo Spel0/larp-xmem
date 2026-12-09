@@ -103,7 +103,51 @@ struct XeLLSleepParams {
     flags: u32,
 }
 
-const _: () = assert!(size_of::<SleepMode>() == 44 && size_of::<Marker>() == 88 && size_of::<XeLLSleepParams>() == 8);
+/// `IID_IAmdExtAntiLagApi` (`44085fbe-e839-40c5-bf38-0ebc5ab4d0a6`) from AMD
+/// FidelityFX Anti-Lag 2.0 SDK (`ffx_antilag2_dx12.h`).
+const IID_AMD_EXT_ANTILAG_API: windows::core::GUID = windows::core::GUID::from_values(
+    0x4408_5fbe,
+    0xe839,
+    0x40c5,
+    [0xbf, 0x38, 0x0e, 0xbc, 0x5a, 0xb4, 0xd0, 0xa6],
+);
+
+/// `AMD::AntiLag2DX12::APIData_v1` (`ffx_antilag2_dx12.h`).
+#[repr(C)]
+struct AntiLag2DataV1 {
+    ui_size: u32,
+    ui_version: u32,
+    /// `1` = enabled, `2` = disabled.
+    e_mode: u32,
+    s_control_str: *const u8,
+    ui_control_str_length: u32,
+    max_fps: u32,
+}
+
+/// `AMD::AntiLag2DX12::APIData_v2` (`ffx_antilag2_dx12.h`).
+#[repr(C)]
+struct AntiLag2DataV2 {
+    ui_size: u32,
+    ui_version: u32,
+    /// Bit 2: `signalFgFrameType`, Bit 3: `isInterpolatedFrame`,
+    /// Bit 4: `signalGetUserInputIdx`, Bit 5: `signalEndOfFrameIdx`.
+    flags: u32,
+    _pad: u32,
+    ii_frame_idx: u64,
+    uii_reserved: [u64; 19],
+}
+
+const ANTILAG2_FLAG_FG_FRAME_TYPE: u32 = 1 << 2;
+const ANTILAG2_FLAG_IS_INTERPOLATED: u32 = 1 << 3;
+const ANTILAG2_FLAG_END_OF_FRAME: u32 = 1 << 5;
+
+const _: () = assert!(
+    size_of::<SleepMode>() == 44
+        && size_of::<Marker>() == 88
+        && size_of::<XeLLSleepParams>() == 8
+        && size_of::<AntiLag2DataV1>() == 32
+        && size_of::<AntiLag2DataV2>() == 176
+);
 
 /// A structure's version word: its size, and version 1 above it.
 const fn version<T>() -> u32 {
@@ -140,6 +184,14 @@ enum Backend {
         set_sleep_mode: unsafe extern "C" fn(*mut c_void, *const XeLLSleepParams) -> i32,
         sleep: unsafe extern "C" fn(*mut c_void, u32) -> i32,
         marker: unsafe extern "C" fn(*mut c_void, u32, u32) -> i32,
+    },
+    /// AMD Anti-Lag 2 (`amdxc64.dll` -> `IAmdExtAntiLagApi`, natively translated
+    /// to `VK_AMD_anti_lag` by vkd3d-proton on Linux/RADV and native Adrenalin on Windows).
+    AntiLag2 {
+        /// Live COM `IAmdExtAntiLagApi*` pointer (kept for process lifetime).
+        api: usize,
+        /// Vtable slot 3: `HRESULT UpdateAntiLagState(IAmdExtAntiLagApi* this, void* pData)`.
+        update_state: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
     },
 }
 
@@ -261,6 +313,24 @@ fn give(wanted: u8) {
                     };
                     // SAFETY: live XeLL context and valid `xell_sleep_params_t`.
                     ("XeLL", unsafe { set_sleep_mode(context as *mut c_void, &params) })
+                }
+                Backend::AntiLag2 { api, update_state } => {
+                    let max_fps = std::env::var("LARP_ANTILAG_MAX_FPS")
+                        .ok()
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .unwrap_or(0);
+                    let mut data = AntiLag2DataV1 {
+                        ui_size: size_of::<AntiLag2DataV1>() as u32,
+                        ui_version: 1,
+                        e_mode: if on { 1 } else { 2 },
+                        s_control_str: std::ptr::null(),
+                        ui_control_str_length: 0,
+                        max_fps: if on { max_fps } else { 0 },
+                    };
+                    // SAFETY: live `IAmdExtAntiLagApi*` and valid `APIData_v1` struct.
+                    let hr = unsafe { update_state(api as *mut c_void, (&raw mut data).cast()) };
+                    // S_OK (0) and S_FALSE (1) are both success in `ffx_antilag2_dx12.h`.
+                    ("AMD Anti-Lag 2", if hr == 0 || hr == 1 { 0 } else { hr })
                 }
             };
             if status != 0 {
@@ -420,23 +490,106 @@ fn load_nvapi(host: &crate::host::Host) -> Result<Api, String> {
     })
 }
 
+fn load_antilag2(host: &crate::host::Host) -> Result<Api, String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+
+    if !host.is_amd() {
+        return Err("AMD Anti-Lag 2 requires an AMD GPU".into());
+    }
+
+    let name: Vec<u16> = "amdxc64.dll\0".encode_utf16().collect();
+    // SAFETY: NUL-terminated DLL name; check already-loaded module first (Windows Adrenalin),
+    // then LoadLibraryW (vkd3d-proton under Wine/Proton).
+    let module = unsafe {
+        let m = GetModuleHandleW(name.as_ptr());
+        if !m.is_null() { m } else { LoadLibraryW(name.as_ptr()) }
+    };
+    if module.is_null() {
+        return Err("amdxc64.dll not available (AMD driver / vkd3d-proton Anti-Lag 2 not loaded)".into());
+    }
+    // SAFETY: live module handle and NUL-terminated symbol name from `ffx_antilag2_dx12.h`.
+    let create_sym = unsafe { GetProcAddress(module, c"AmdExtD3DCreateInterface".as_ptr().cast()) }
+        .ok_or("amdxc64.dll missing AmdExtD3DCreateInterface")?;
+    let create_iface: unsafe extern "C" fn(*mut c_void, *const windows::core::GUID, *mut *mut c_void) -> i32 =
+        // SAFETY: matches `PFNAmdExtD3DCreateInterface` in `ffx_antilag2_dx12.h`.
+        unsafe { std::mem::transmute(create_sym) };
+
+    let mut api_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: live host ID3D12Device pointer, valid IID, and valid out-pointer.
+    let hr = unsafe { create_iface(host.device.as_raw(), &IID_AMD_EXT_ANTILAG_API, &mut api_ptr) };
+    if hr != 0 || api_ptr.is_null() {
+        return Err(format!("AmdExtD3DCreateInterface(IAmdExtAntiLagApi) failed (hr=0x{:08x})", hr as u32));
+    }
+
+    // SAFETY: `api_ptr` is a valid COM `IAmdExtAntiLagApi*` whose vtable has
+    // [0]=QueryInterface, [1]=AddRef, [2]=Release, [3]=UpdateAntiLagState.
+    let (release_fn, update_state) = unsafe {
+        let vtable = *(api_ptr as *const *const usize);
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(*vtable.add(2));
+        let update: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(*vtable.add(3));
+        (release, update)
+    };
+
+    // Initial disabled-state probe matching `AMD::AntiLag2DX12::Initialize`.
+    let mut init_data = AntiLag2DataV1 {
+        ui_size: size_of::<AntiLag2DataV1>() as u32,
+        ui_version: 1,
+        e_mode: 2, // disabled during init
+        s_control_str: std::ptr::null(),
+        ui_control_str_length: 0,
+        max_fps: 0,
+    };
+    // SAFETY: live `IAmdExtAntiLagApi*` and valid `APIData_v1`.
+    let init_hr = unsafe { update_state(api_ptr, (&raw mut init_data).cast()) };
+    if init_hr != 0 {
+        // SAFETY: releasing the interface we just acquired.
+        unsafe { release_fn(api_ptr) };
+        return Err(format!(
+            "IAmdExtAntiLagApi::UpdateAntiLagState init probe failed (hr=0x{:08x})",
+            init_hr as u32
+        ));
+    }
+
+    tracing::info!("AMD Anti-Lag 2: initialized IAmdExtAntiLagApi (amdxc64.dll)");
+    Ok(Api {
+        backend: Backend::AntiLag2 {
+            api: api_ptr as usize,
+            update_state,
+        },
+    })
+}
+
 fn load() -> Result<Api, String> {
     let host = crate::host::host().ok_or("no host device")?;
     if crate::slfg::reflex_ready() {
         tracing::info!("Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)");
         return Ok(Api { backend: Backend::Streamline });
     }
-    let prefer_xell = std::env::var("LARP_LOW_LATENCY")
+    let requested = std::env::var("LARP_LOW_LATENCY")
         .ok()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("xell"));
-    // On AMD/Intel GPUs (or when `LARP_LOW_LATENCY=xell` is requested), try Intel XeLL
-    // first since `nvapi64.dll` under Proton (dxvk-nvapi) cannot enable Reflex on non-NVIDIA.
-    if prefer_xell || host.is_amd() {
+        .map(|v| v.trim().to_ascii_lowercase());
+    match requested.as_deref() {
+        Some("antilag2") | Some("antilag") => return load_antilag2(host),
+        Some("xell") => return load_xell(host),
+        Some("nvapi") | Some("reflex") => return load_nvapi(host),
+        _ => {}
+    }
+    // On AMD/Intel GPUs, default to Intel XeLL (required by XeFG and tightest pacing
+    // with FSR FG under Wine/Proton), falling back to native AMD Anti-Lag 2 if
+    // `libxell.dll` is unavailable.
+    if host.is_amd() || crate::xefg::wanted() {
         match load_xell(host) {
             Ok(api) => return Ok(api),
-            Err(xell_err) if prefer_xell => return Err(xell_err),
             Err(xell_err) => {
-                tracing::debug!("XeLL unavailable ({xell_err}); falling back to NVAPI probe");
+                tracing::debug!("XeLL unavailable ({xell_err}); trying AMD Anti-Lag 2 / NVAPI");
+            }
+        }
+        if host.is_amd() {
+            match load_antilag2(host) {
+                Ok(api) => return Ok(api),
+                Err(al_err) => {
+                    tracing::debug!("AMD Anti-Lag 2 unavailable ({al_err}); falling back to NVAPI probe");
+                }
             }
         }
     }
@@ -508,6 +661,23 @@ fn mark(api: &Api, frame: u64, kind: Kind) {
             // SAFETY: live XeLL context and valid `xell_latency_marker_type_t` (0..=5).
             unsafe { marker(context as *mut c_void, frame as u32, kind as u32) != 0 }
         }
+        Backend::AntiLag2 { api, update_state } => {
+            if matches!(kind, Kind::SubmitEnd) {
+                let mut data = AntiLag2DataV2 {
+                    ui_size: size_of::<AntiLag2DataV2>() as u32,
+                    ui_version: 2,
+                    flags: ANTILAG2_FLAG_END_OF_FRAME,
+                    _pad: 0,
+                    ii_frame_idx: 0,
+                    uii_reserved: [0; 19],
+                };
+                // SAFETY: live `IAmdExtAntiLagApi*` and valid `APIData_v2` (`MarkEndOfFrameRendering`).
+                let hr = unsafe { update_state(api as *mut c_void, (&raw mut data).cast()) };
+                hr != 0 && hr != 1
+            } else {
+                false
+            }
+        }
     };
     if refused {
         REFUSED.fetch_add(1, Relaxed);
@@ -553,6 +723,11 @@ pub fn tick_begin() {
             Backend::XeLL { context, sleep, .. } => {
                 // SAFETY: live XeLL context and monotonic frame id.
                 unsafe { sleep(context as *mut c_void, frame as u32) != 0 }
+            }
+            Backend::AntiLag2 { api, update_state } => {
+                // SAFETY: live `IAmdExtAntiLagApi*`; passing nullptr inserts the latency-reducing sleep.
+                let hr = unsafe { update_state(api as *mut c_void, std::ptr::null_mut()) };
+                hr != 0 && hr != 1
             }
         };
         if refused {
@@ -644,6 +819,27 @@ static PRESENTING: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn presenting() -> u64 {
     if ACTIVE.load(Relaxed) { PRESENTING.load(Relaxed) } else { 0 }
+}
+
+/// Tells AMD Anti-Lag 2 whether the `Present` about to be issued is an
+/// interpolated (generated) frame or a real title frame (`SetFrameGenFrameType`).
+pub(crate) fn fg_frame_type(interpolated: bool) {
+    let Some(api) = api() else { return };
+    if let Backend::AntiLag2 { api: ptr, update_state } = api.backend {
+        let mut data = AntiLag2DataV2 {
+            ui_size: size_of::<AntiLag2DataV2>() as u32,
+            ui_version: 2,
+            flags: ANTILAG2_FLAG_FG_FRAME_TYPE | (u32::from(interpolated) * ANTILAG2_FLAG_IS_INTERPOLATED),
+            _pad: 0,
+            ii_frame_idx: 0,
+            uii_reserved: [0; 19],
+        };
+        // SAFETY: live `IAmdExtAntiLagApi*` and valid `APIData_v2` (`SetFrameGenFrameType`).
+        let hr = unsafe { update_state(ptr as *mut c_void, (&raw mut data).cast()) };
+        if hr != 0 && hr != 1 {
+            REFUSED.fetch_add(1, Relaxed);
+        }
+    }
 }
 
 /// The present [`present_begin`] opened has been made.
