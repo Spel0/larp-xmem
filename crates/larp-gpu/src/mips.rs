@@ -1558,7 +1558,81 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
 /// behind the handle's entry until the drain that takes these ops has
 /// sent them (`crate::texevents::handle_shows`, `handle_sent`): that drain
 /// finds it waiting, as the registry has it before the ops are queued.
+/// Sends a `Hosted` texture whose D3D12 resource has not yet been created
+/// (`Op::Copy` / `Op::Shows` without a prior `Op::Upload`) to a single
+/// background worker so `Host::mips_send` on the submit thread hits the
+/// `OnceLock` cache instead of stalling on `CreatePlacedResource`.
+fn prewarm_texture(hosted: Arc<Hosted>) {
+    if hosted.made().is_some() {
+        return;
+    }
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<Arc<Hosted>>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Arc<Hosted>>(256);
+        let _ = std::thread::Builder::new()
+            .name("larp-mips-make".into())
+            .spawn(move || {
+                while let Ok(h) = rx.recv() {
+                    let _ = h.texture(crate::texevents::Maker::Thread);
+                }
+            });
+        tx
+    });
+    let _ = tx.try_send(hosted);
+}
+
+/// Drops evicted `Stored` mip textures on a background reaper thread so
+/// `ID3D12Resource::Release` / vkd3d-proton `vkDestroyImage` never stalls the
+/// GPU submit thread or holds the `MIPS` lock.
+fn reap_stored(evicted: Vec<Stored>) {
+    if evicted.is_empty() {
+        return;
+    }
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<Vec<Stored>>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<Stored>>(64);
+        let _ = std::thread::Builder::new()
+            .name("larp-mips-reaper".into())
+            .spawn(move || {
+                while let Ok(batch) = rx.recv() {
+                    drop(batch);
+                }
+            });
+        tx
+    });
+    if let Err(std::sync::mpsc::TrySendError::Full(batch) | std::sync::mpsc::TrySendError::Disconnected(batch)) =
+        tx.try_send(evicted)
+    {
+        drop(batch);
+    }
+}
+
+static OPS_WAKE: (std::sync::Mutex<bool>, std::sync::Condvar) =
+    (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// Wakes the background `larp-mips-record` thread when new mip ops are queued.
+pub(crate) fn notify_ops() {
+    let (lock, cv) = &OPS_WAKE;
+    if let Ok(mut ready) = lock.lock() {
+        *ready = true;
+        cv.notify_one();
+    }
+}
+
+/// Blocks until new mip ops are queued in `OPS` (used by `larp-mips-record`).
+pub(crate) fn wait_for_ops() {
+    let (lock, cv) = &OPS_WAKE;
+    let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*ready && !OPS_NONEMPTY.load(std::sync::atomic::Ordering::Acquire) {
+        ready = cv.wait(ready).unwrap_or_else(|e| e.into_inner());
+    }
+    *ready = false;
+}
+
 fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
+    prewarm_texture(hosted.clone());
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
     add(EXCHANGED, 1);
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1566,6 +1640,8 @@ fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<
     queued.extend(ops);
     if !queued.is_empty() {
         OPS_NONEMPTY.store(true, std::sync::atomic::Ordering::Release);
+        drop(queued);
+        notify_ops();
     }
 }
 
@@ -1707,7 +1783,9 @@ impl Store {
         self.kept.insert(self.tick, name);
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
-        self.trim();
+        let mut evicted = Vec::new();
+        self.trim(&mut evicted);
+        reap_stored(evicted);
     }
 
     /// Drops kept textures, least recently kept first, until the host
@@ -1716,13 +1794,13 @@ impl Store {
     /// not have gone yet count as free). With no budget reported, nothing
     /// is kept. The card is queried once a frame. The ceiling is enforced
     /// at every keep because a frame can release tens of textures.
-    fn trim(&mut self) {
+    fn trim(&mut self, evicted: &mut Vec<Stored>) {
         if self.kept.is_empty() {
             return;
         }
         let frame = crate::frame::current();
         if self.looked == Some(frame) {
-            self.trim_to_limit(frame);
+            self.trim_to_limit(frame, evicted);
             return;
         }
         self.looked = Some(frame);
@@ -1734,11 +1812,11 @@ impl Store {
                     .into()
             });
             self.limit = kept_limit(None, kept_cap());
-            self.trim_to_limit(frame);
+            self.trim_to_limit(frame, evicted);
             return;
         };
         self.limit = kept_limit(Some(f.target()), kept_cap());
-        self.trim_to_limit(frame);
+        self.trim_to_limit(frame, evicted);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
         if asked == 0 {
@@ -1747,14 +1825,14 @@ impl Store {
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
-            let Some(bytes) = self.drop_oldest(frame) else { break };
+            let Some(bytes) = self.drop_oldest(frame, evicted) else { break };
             free += bytes;
         }
     }
 
-    fn trim_to_limit(&mut self, frame: u64) {
+    fn trim_to_limit(&mut self, frame: u64, evicted: &mut Vec<Stored>) {
         while self.limit == 0 || self.kept_bytes > self.limit {
-            if self.drop_oldest(frame).is_none() {
+            if self.drop_oldest(frame, evicted).is_none() {
                 break;
             }
         }
@@ -1762,16 +1840,18 @@ impl Store {
 
     /// The least recently kept texture leaves the store (counted): its
     /// bytes, none with nothing kept.
-    fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
+    fn drop_oldest(&mut self, frame: u64, evicted: &mut Vec<Stored>) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
-        self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
-        self.going.push_back((crate::host::started(), frame, s.bytes));
+        let bytes = s.bytes;
+        self.kept_bytes = self.kept_bytes.saturating_sub(bytes);
+        self.going.push_back((crate::host::started(), frame, bytes));
         add(DROPPED, 1);
-        add(DROPPED_BYTES, s.bytes);
+        add(DROPPED_BYTES, bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
-        crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
-        Some(s.bytes)
+        crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, bytes);
+        evicted.push(s);
+        Some(bytes)
     }
 }
 
@@ -1853,13 +1933,17 @@ pub(crate) fn submission() {
     // Non-blocking try_lock: if a background texture-streaming thread holds
     // `MIPS`, defer the once-per-frame trim to the next submission instead of
     // stalling the GPU submit thread for several milliseconds.
-    let Ok(mut guard) = MIPS.try_lock() else {
-        return;
-    };
-    if let Some(m) = guard.as_mut() {
-        m.store.trim();
+    let mut evicted = Vec::new();
+    {
+        let Ok(mut guard) = MIPS.try_lock() else {
+            return;
+        };
+        if let Some(m) = guard.as_mut() {
+            m.store.trim(&mut evicted);
+        }
     }
     LAST_TRIM_FRAME.store(frame, std::sync::atomic::Ordering::Relaxed);
+    reap_stored(evicted);
 }
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
