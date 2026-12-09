@@ -1609,6 +1609,28 @@ fn reap_stored(evicted: Vec<Stored>) {
     }
 }
 
+static OPS_WAKE: (std::sync::Mutex<bool>, std::sync::Condvar) =
+    (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// Wakes the background `larp-mips-record` thread when new mip ops are queued.
+pub(crate) fn notify_ops() {
+    let (lock, cv) = &OPS_WAKE;
+    if let Ok(mut ready) = lock.lock() {
+        *ready = true;
+        cv.notify_one();
+    }
+}
+
+/// Blocks until new mip ops are queued in `OPS` (used by `larp-mips-record`).
+pub(crate) fn wait_for_ops() {
+    let (lock, cv) = &OPS_WAKE;
+    let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while !*ready && !OPS_NONEMPTY.load(std::sync::atomic::Ordering::Acquire) {
+        ready = cv.wait(ready).unwrap_or_else(|e| e.into_inner());
+    }
+    *ready = false;
+}
+
 fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
     prewarm_texture(hosted.clone());
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
@@ -1618,6 +1640,8 @@ fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<
     queued.extend(ops);
     if !queued.is_empty() {
         OPS_NONEMPTY.store(true, std::sync::atomic::Ordering::Release);
+        drop(queued);
+        notify_ops();
     }
 }
 

@@ -8030,6 +8030,241 @@ fn inline_small_copies(host: &Host) -> bool {
     asked.unwrap_or_else(|| host.is_uma())
 }
 
+/// `LARP_ASYNC_MIPS_RECORD`: record `mips_send` `CopyTextureRegion` +
+/// `ResourceBarrier` command lists on a dedicated background thread
+/// (`larp-mips-record`) so the GPU submit thread only submits already-closed
+/// command lists. On by default under Wine/Proton; set `=0` to record inline.
+fn async_mips_record() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("LARP_ASYNC_MIPS_RECORD").ok().as_deref() {
+        Some("0") | Some("off") | Some("false") => false,
+        Some("1") | Some("on") | Some("true") => true,
+        _ => on_wine(),
+    })
+}
+
+struct ReadyMipBatch {
+    lease: crate::allocators::Lease,
+    list: ID3D12GraphicsCommandList,
+    cmd: ID3D12CommandList,
+    seen: Vec<std::sync::Arc<crate::texevents::Hosted>>,
+    shows: Vec<(u64, std::sync::Arc<crate::texevents::Hosted>)>,
+    buffers: Vec<ID3D12Resource>,
+}
+
+// SAFETY: `ID3D12GraphicsCommandList`, `ID3D12CommandList`, `ID3D12Resource`, and
+// `allocators::Lease` are D3D12 thread-safe COM handles moved singly from the
+// background recorder thread to the GPU submit thread after `list.Close()`.
+unsafe impl Send for ReadyMipBatch {}
+
+#[derive(Default)]
+struct MipRecQueue {
+    ready: std::collections::VecDeque<ReadyMipBatch>,
+    in_flight_ready: FastSet<usize>,
+}
+
+static READY_MIPS: OnceLock<Mutex<MipRecQueue>> = OnceLock::new();
+
+fn ready_mips() -> &'static Mutex<MipRecQueue> {
+    READY_MIPS.get_or_init(|| Mutex::new(MipRecQueue::default()))
+}
+
+fn ensure_mips_recorder() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("larp-mips-record".into())
+            .spawn(mips_record_worker);
+        crate::mips::notify_ops();
+    });
+}
+
+fn mips_record_worker() {
+    use crate::mips::Op;
+    use crate::texevents::Hosted;
+
+    struct Seen {
+        hosted: std::sync::Arc<Hosted>,
+        texture: ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+    }
+
+    loop {
+        let ops = crate::mips::take();
+        if ops.is_empty() {
+            crate::mips::wait_for_ops();
+            continue;
+        }
+        let Some(host) = host_if_initialized() else {
+            crate::mips::put_back(ops);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        };
+        let Some((lease, list)) = host.small_list() else {
+            fail(format_args!("no host list for background mip recorder"));
+        };
+        let in_flight_snapshot: FastSet<usize> = {
+            let q = ready_mips().lock().unwrap_or_else(|e| e.into_inner());
+            q.in_flight_ready.clone()
+        };
+        let find = |seen: &mut Vec<Seen>,
+                    seen_idx: &mut FastMap<usize, usize>,
+                    hosted: &std::sync::Arc<Hosted>|
+         -> Option<usize> {
+            let key = std::sync::Arc::as_ptr(hosted) as usize;
+            if let Some(&i) = seen_idx.get(&key) {
+                return Some(i);
+            }
+            let texture = hosted.texture(crate::texevents::Maker::Thread)?.clone();
+            let already_ready = hosted.ready() || in_flight_snapshot.contains(&key);
+            let state = if already_ready {
+                hosted.rest()
+            } else {
+                D3D12_RESOURCE_STATE_COPY_DEST
+            };
+            let i = seen.len();
+            seen.push(Seen { hosted: hosted.clone(), texture, state });
+            seen_idx.insert(key, i);
+            Some(i)
+        };
+        let move_to = |seen: &mut [Seen],
+                       i: usize,
+                       state: D3D12_RESOURCE_STATES,
+                       barriers: &mut Vec<D3D12_RESOURCE_BARRIER>| {
+            if seen[i].state != state {
+                barriers.push(transition(&seen[i].texture, seen[i].state, state));
+                seen[i].state = state;
+            }
+        };
+
+        let mut seen: Vec<Seen> = Vec::with_capacity(ops.len().min(64));
+        let mut seen_idx: FastMap<usize, usize> = FastMap::default();
+        let mut shows = Vec::new();
+        let mut buffers = Vec::new();
+
+        // SAFETY: `list` is open on this worker thread's private DIRECT allocator;
+        // textures and upload buffers stay alive inside `ReadyMipBatch` until the
+        // submit thread retires them after submission.
+        let closed: windows::core::Result<ID3D12CommandList> = unsafe {
+            (|| -> windows::core::Result<ID3D12CommandList> {
+                let mut barriers = Vec::new();
+                for op in &ops {
+                    match op {
+                        Op::Upload { into, .. } => {
+                            let key = std::sync::Arc::as_ptr(into) as usize;
+                            if seen_idx.contains_key(&key) {
+                                break;
+                            }
+                            if let Some(i) = find(&mut seen, &mut seen_idx, into) {
+                                move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                            }
+                        }
+                        Op::Copy { from, into, .. } => {
+                            let fk = std::sync::Arc::as_ptr(from) as usize;
+                            let ik = std::sync::Arc::as_ptr(into) as usize;
+                            if fk == ik || seen_idx.contains_key(&fk) || seen_idx.contains_key(&ik) {
+                                break;
+                            }
+                            if let (Some(f), Some(i)) = (
+                                find(&mut seen, &mut seen_idx, from),
+                                find(&mut seen, &mut seen_idx, into),
+                            ) {
+                                move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
+                                move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                            }
+                        }
+                        Op::Shows { .. } => {}
+                    }
+                }
+                if !barriers.is_empty() {
+                    list.ResourceBarrier(&std::mem::take(&mut barriers));
+                }
+                for op in &ops {
+                    match op {
+                        Op::Upload { into, buffer, copies } => {
+                            buffers.push(buffer.clone());
+                            let Some(i) = find(&mut seen, &mut seen_idx, into) else { continue };
+                            move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                            if !barriers.is_empty() {
+                                list.ResourceBarrier(&std::mem::take(&mut barriers));
+                            }
+                            for &(subresource, footprint) in copies {
+                                let to = D3D12_TEXTURE_COPY_LOCATION {
+                                    pResource: std::mem::transmute_copy(&seen[i].texture),
+                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                                };
+                                let from = D3D12_TEXTURE_COPY_LOCATION {
+                                    pResource: std::mem::transmute_copy(buffer),
+                                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                                };
+                                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                            }
+                        }
+                        Op::Copy { from, into, subresources } => {
+                            let (Some(f), Some(i)) = (
+                                find(&mut seen, &mut seen_idx, from),
+                                find(&mut seen, &mut seen_idx, into),
+                            ) else {
+                                continue;
+                            };
+                            move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
+                            move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                            if !barriers.is_empty() {
+                                list.ResourceBarrier(&std::mem::take(&mut barriers));
+                            }
+                            for &(source, destination) in subresources {
+                                let to = D3D12_TEXTURE_COPY_LOCATION {
+                                    pResource: std::mem::transmute_copy(&seen[i].texture),
+                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: destination },
+                                };
+                                let from = D3D12_TEXTURE_COPY_LOCATION {
+                                    pResource: std::mem::transmute_copy(&seen[f].texture),
+                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: source },
+                                };
+                                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                            }
+                        }
+                        Op::Shows { handle, hosted } => {
+                            let _ = find(&mut seen, &mut seen_idx, hosted);
+                            shows.push((*handle, hosted.clone()));
+                        }
+                    }
+                }
+                for i in 0..seen.len() {
+                    let rest = seen[i].hosted.rest();
+                    move_to(&mut seen, i, rest, &mut barriers);
+                }
+                if !barriers.is_empty() {
+                    list.ResourceBarrier(&barriers);
+                }
+                list.Close()?;
+                list.cast()
+            })()
+        };
+        let cmd = match closed {
+            Ok(cmd) => cmd,
+            Err(e) => fail(format_args!("background mip recorder could not record list ({e})")),
+        };
+        let seen_hosted: Vec<std::sync::Arc<Hosted>> = seen.into_iter().map(|s| s.hosted).collect();
+        let mut q = ready_mips().lock().unwrap_or_else(|e| e.into_inner());
+        for h in &seen_hosted {
+            q.in_flight_ready.insert(std::sync::Arc::as_ptr(h) as usize);
+        }
+        q.ready.push_back(ReadyMipBatch {
+            lease,
+            list,
+            cmd,
+            seen: seen_hosted,
+            shows,
+            buffers,
+        });
+    }
+}
+
 /// `LARP_SWEEP_SETTLE=1`: restores the legacy 5 s full-GPU settle before `sweep()`.
 fn sweep_settle() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -9227,6 +9462,56 @@ impl Host {
         use crate::texevents::Hosted;
         // The kept textures' look at the card's memory, once a submission.
         crate::mips::submission();
+        if async_mips_record() {
+            ensure_mips_recorder();
+            let batches: Vec<ReadyMipBatch> = {
+                let mut q = ready_mips().lock().unwrap_or_else(|e| e.into_inner());
+                if q.ready.is_empty() {
+                    return;
+                }
+                let drained: Vec<ReadyMipBatch> = q.ready.drain(..).collect();
+                for b in &drained {
+                    for h in &b.seen {
+                        h.drained();
+                        q.in_flight_ready.remove(&(std::sync::Arc::as_ptr(h) as usize));
+                    }
+                }
+                drained
+            };
+            self.graphics_send(crate::queues::SEND_MIP_HANDLES, |_| false);
+            let mut all_shows = Vec::new();
+            for batch in batches {
+                if let Some(target) = pre.as_deref_mut() {
+                    target.push(Some(batch.cmd));
+                } else {
+                    // SAFETY: closed D3D12 command list; resources kept alive until `number`.
+                    unsafe {
+                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(batch.cmd)]);
+                    }
+                }
+                for (handle, hosted) in batch.shows {
+                    hosted.set_sent(number);
+                    crate::texevents::handle_sent(handle, &hosted);
+                    crate::mips::sent(handle);
+                    all_shows.push(handle);
+                }
+                keep_small(number, (batch.lease, batch.list), Vec::new());
+                for buffer in batch.buffers {
+                    retire(buffer);
+                }
+            }
+            if pre.is_none() {
+                self.card_sent(crate::queues::GRAPHICS);
+            }
+            for handle in all_shows {
+                let slots = crate::texevents::slots_showing(handle);
+                crate::mips::remade(slots.len() as u64);
+                for slot in slots {
+                    crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
+                }
+            }
+            return;
+        }
         // On Wine/Linux, pace large mip-streaming bursts across frames so a
         // sudden 50-75 ms burst of `CreatePlacedResource` calls when entering a
         // new city block never stalls a single frame. Always allow at least one
