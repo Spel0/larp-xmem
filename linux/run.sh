@@ -307,8 +307,14 @@ case "$GPU_VENDOR" in
     if [[ "$_is_rdna2" -eq 1 ]]; then
       export LARP_RT_COPY_SRV="${LARP_RT_COPY_SRV:-1}"
       if [[ -z "${LARP_BARRIER_PFP_SYNC:-}" ]]; then
-        _radv_so="$(ldconfig -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/ && !found {print $NF; found=1}')"
-        [[ -z "$_radv_so" && -f /usr/lib/libvulkan_radeon.so ]] && _radv_so=/usr/lib/libvulkan_radeon.so
+        _ldconfig="$(PATH="$PATH:/sbin:/usr/sbin" command -v ldconfig 2>/dev/null || true)"
+        _radv_so=""
+        if [[ -n "$_ldconfig" ]]; then
+          _radv_so="$("$_ldconfig" -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/ && !found {print $NF; found=1}')"
+        fi
+        for _cand in /usr/lib/libvulkan_radeon.so /usr/lib64/libvulkan_radeon.so /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so; do
+          [[ -z "$_radv_so" && -f "$_cand" ]] && _radv_so="$_cand"
+        done
         if [[ -n "$_radv_so" ]] && grep -aoE 'Mesa (26\.[3-9]|2[7-9]\.|[3-9][0-9]\.)' "$_radv_so" >/dev/null 2>&1; then
           export LARP_BARRIER_PFP_SYNC=1
         fi
