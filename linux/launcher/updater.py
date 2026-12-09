@@ -10,13 +10,15 @@ import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from system_certificates import create_ssl_context
+
 API = "https://api.github.com/repos/DekompileDisDih/larp-xmem/releases?per_page=100"
 ASSET = "LarpXmem-x86_64.AppImage"
 
 
 def fetch(url: str) -> bytes:
     request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "larp-xmem-launcher"})
-    with urlopen(request, timeout=30) as response:
+    with urlopen(request, timeout=30, context=create_ssl_context()) as response:
         return response.read()
 
 
@@ -77,7 +79,7 @@ def install(release: dict[str, str], target: str | Path) -> None:
     try:
         digest = hashlib.sha256()
         request = Request(release["url"], headers={"User-Agent": "larp-xmem-launcher"})
-        with os.fdopen(fd, "wb") as out, urlopen(request, timeout=60) as response:
+        with os.fdopen(fd, "wb") as out, urlopen(request, timeout=60, context=create_ssl_context()) as response:
             while True:
                 chunk = response.read(1024 * 1024)
                 if not chunk:

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 entry_path = Path(__file__).resolve().parents[1] / "umu-entry.py"
+sys.path.insert(0, str(entry_path.parents[1] / "launcher"))
 spec = importlib.util.spec_from_file_location("umu_entry", entry_path)
 entry = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {"umu.__main__": types.SimpleNamespace(main=lambda: 0)}):

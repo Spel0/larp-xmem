@@ -148,6 +148,19 @@ home="$(fake_home)"
 fake_proton "$home/system-compat/proton-cachyos" fsr4
 check "AMD: a system-wide FSR 4 Proton is found" "$(pick "$home" amd)" "$home/system-compat/proton-cachyos"
 
+home="$(mktemp -d "$TMP/home.XXXX")"
+mkdir -p "$home/system-compat"
+snap_root="$home/snap/steam/common/.local/share/Steam"
+fake_proton "$snap_root/steamapps/common/Proton - Experimental" no-switch
+check "Snap: Steam Proton Experimental is found" "$(pick "$home" nvidia)" "$snap_root/steamapps/common/Proton - Experimental"
+fake_proton "$snap_root/compatibilitytools.d/GE-Proton11-16" fsr4
+check "Snap: AMD finds FSR 4 GE-Proton" "$(pick "$home" amd)" "$snap_root/compatibilitytools.d/GE-Proton11-16"
+
+home="$(mktemp -d "$TMP/home.XXXX")"
+mkdir -p "$home/system-compat"
+fake_proton "$home/.local/share/Steam/compatibilitytools.d/proton-cachyos" no-switch
+check "Non-AMD: proton-cachyos is found without GE-Proton" "$(pick "$home" nvidia)" "$home/.local/share/Steam/compatibilitytools.d/proton-cachyos"
+
 # --- #4000: the hint after a run that ended before its first frame ----------
 
 # larp_no_first_frame_hint on log $2 and Proton $3 in home $1; prints its

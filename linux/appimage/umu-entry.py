@@ -1,6 +1,10 @@
 """AppImage entry point for a separately frozen umu-launcher."""
 import os
 
+from system_certificates import configure_system_certificates
+
+configure_system_certificates()
+
 from umu.__main__ import main
 
 
