@@ -17915,7 +17915,9 @@ impl Host {
         }
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
-        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let want_capture = crate::capture::wanted(frame);
+        let want_shot = crate::capture::screenshot_pending();
+        let read_now = want_capture || crate::capture::listed(frame) || want_shot;
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline (`crate::slfg`) or Intel XeFG (`crate::xefg`): the swap
         // chain is theirs and generates at our present; larp's own stays out.
@@ -17998,7 +18000,7 @@ impl Host {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true, ui);
                 }
             }
-            let capture = crate::capture::wanted(frame)
+            let capture = (want_capture || want_shot)
                 .then(|| {
                     if drawn {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -18048,7 +18050,12 @@ impl Host {
                 retire(panel);
             }
             if let Some((buffer, footprint)) = capture {
-                crate::capture::save_read_back(frame, &buffer, &footprint);
+                if want_capture {
+                    crate::capture::save_read_back(frame, &buffer, &footprint);
+                }
+                if want_shot && crate::capture::take_screenshot() {
+                    crate::capture::save_full_res_screenshot(&buffer, &footprint);
+                }
             }
             {
                 let _zone = larp_tracy::zone!("swap chain Present");

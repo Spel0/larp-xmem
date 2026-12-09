@@ -466,6 +466,18 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// F12 saves a full-resolution PNG screenshot of the next presented frame.
+fn screenshot_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    const VK_F12: u8 = 0x7B;
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let held = keys.iter().any(|k| k.virtual_key == VK_F12);
+    if HELD.swap(held, Ordering::Relaxed) != held && held {
+        larp_gpu::capture::screenshot_key();
+    }
+    keys.retain(|k| k.virtual_key != VK_F12);
+    keys
+}
+
 /// Extracts the settings-menu action bitmask, digital gamepad button bitmask
 /// (excluding analog stick/trigger axes), and raw keyboard virtual keys for
 /// a single poll.
@@ -949,6 +961,7 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let keys = perf_key(keys);
+        let keys = screenshot_key(keys);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
