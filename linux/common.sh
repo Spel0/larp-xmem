@@ -178,6 +178,7 @@ larp_find_proton() {
     "$HOME/.steam/root"
     "$HOME/.steam/steam"
     "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+    "$HOME/snap/steam/common/.local/share/Steam"
   )
   # Also discover secondary Steam library folders from libraryfolders.vdf (#720).
   local -a library_roots=()
@@ -234,7 +235,7 @@ larp_find_proton() {
         printf '%s\n' "$cand"
         return 0
       fi
-    done < <(compgen -G "$root/compatibilitytools.d/GE-Proton*" "$root/compatibilitytools.d/proton-cachyos*" 2>/dev/null | sort -r)
+    done < <({ compgen -G "$root/compatibilitytools.d/GE-Proton*" || true; compgen -G "$root/compatibilitytools.d/proton-cachyos*" || true; } | sort -r)
   done
 
   while IFS= read -r cand; do
@@ -242,7 +243,7 @@ larp_find_proton() {
       printf '%s\n' "$cand"
       return 0
     fi
-  done < <(compgen -G "/usr/share/steam/compatibilitytools.d/proton-*" "/usr/share/steam/compatibilitytools.d/GE-Proton*" 2>/dev/null | sort -r)
+  done < <({ compgen -G "${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}/proton-*" || true; compgen -G "${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}/GE-Proton*" || true; } | sort -r)
 
   return 1
 }
@@ -287,6 +288,7 @@ larp_find_fixed_ge_proton() {
     "$HOME/.steam/root/compatibilitytools.d"
     "$HOME/.steam/steam/compatibilitytools.d"
     "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
+    "$HOME/snap/steam/common/.local/share/Steam/compatibilitytools.d"
     "$system"
   )
   while IFS=$'\t' read -r name cand; do

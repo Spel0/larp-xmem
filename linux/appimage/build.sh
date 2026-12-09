@@ -4,6 +4,7 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 : "${APPIMAGETOOL:?Set APPIMAGETOOL to an executable appimagetool}"
+command -v rsvg-convert >/dev/null 2>&1 || { echo 'rsvg-convert is required to build the AppImage (install librsvg)' >&2; exit 1; }
 
 exe="$repo/target/x86_64-pc-windows-msvc/release/larp.exe"
 shaders="$repo/target/shader-replace"
@@ -44,6 +45,7 @@ python3 -m PyInstaller \
 # packages. Its entry point restores the host library path before spawning Wine.
 python3 -m PyInstaller \
   --noconfirm --clean --onedir --name umu-run \
+  --paths "$repo/linux/launcher" \
   --distpath "$work/dist" --workpath "$work/umu-build" --specpath "$work" \
   --collect-all umu --copy-metadata umu-launcher --collect-submodules Xlib --collect-submodules urllib3 \
   --add-data "$(python3 -c 'import umu.__main__; print(umu.__main__.__file__)'):umu" \
@@ -126,6 +128,7 @@ chmod +x "$app/AppRun"
 
 # Fail packaging if either bundled executable cannot start, or if AppRun
 # resolves umu to the host instead of the private copy.
+env -u PYTHONHOME -u PYTHONPATH "$app/usr/bin/larp-xmem/larp-xmem" --selftest
 "$app/usr/bin/umu-run" --version
 "$app/usr/bin/cabextract" --version
 python3 - "$work/smoke.cab" <<'PYCAB'
@@ -150,7 +153,7 @@ setup_check="$(LARP_LINUX_CONFIG=/dev/null LARP_HOME="$work/smoke-home" "$app/Ap
   exit 1
 }
 
-cat > "$app/larp-xmem.desktop" <<'DESKTOP'
+cat > "$app/io.github.DekompileDisDih.larp_xmem.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=larp-xmem
@@ -162,9 +165,20 @@ Terminal=false
 DESKTOP
 
 cp "$repo/linux/launcher/larp-xmem.svg" "$app/larp-xmem.svg"
-ln -s larp-xmem.svg "$app/.DirIcon"
+rsvg-convert -w 256 -h 256 "$app/larp-xmem.svg" -o "$app/larp-xmem.png"
+ln -s larp-xmem.png "$app/.DirIcon"
+mkdir -p "$app/usr/share/metainfo"
+cp "$repo/linux/appimage/io.github.DekompileDisDih.larp_xmem.appdata.xml" "$app/usr/share/metainfo/"
+mkdir -p "$app/usr/share/applications" "$app/usr/share/icons/hicolor/256x256/apps"
+cp "$app/io.github.DekompileDisDih.larp_xmem.desktop" "$app/usr/share/applications/"
+cp "$app/larp-xmem.png" "$app/usr/share/icons/hicolor/256x256/apps/"
 
 out="${OUTPUT_DIR:-$PWD}"
 mkdir -p "$out"
-ARCH=x86_64 "$APPIMAGETOOL" "$app" "$out/LarpXmem-x86_64.AppImage"
+# Validate locally: appimagetool's built-in validation checks URLs over the
+# network, which would otherwise make an offline build fail.
+if command -v appstreamcli >/dev/null 2>&1; then
+  appstreamcli validate --no-net "$app/usr/share/metainfo/io.github.DekompileDisDih.larp_xmem.appdata.xml"
+fi
+ARCH=x86_64 "$APPIMAGETOOL" --no-appstream "$app" "$out/LarpXmem-x86_64.AppImage"
 (cd "$out" && sha256sum LarpXmem-x86_64.AppImage > LarpXmem-x86_64.AppImage.sha256)
