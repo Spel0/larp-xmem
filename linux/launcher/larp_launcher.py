@@ -373,7 +373,7 @@ def detect_gpu_arch() -> str:
                     arch = "rdna4"
                 elif (0x7440 <= did <= 0x74AF) or did in (0x15BF, 0x15C8, 0x150E, 0x1900):
                     arch = "rdna3"
-                elif (0x73A0 <= did <= 0x73FF) or did in (0x164D, 0x1681, 0x163F):
+                elif (0x73A0 <= did <= 0x73FF) or did in (0x164D, 0x1681, 0x163F, 0x1435):
                     arch = "rdna2"
                 else:
                     arch = "amd"
@@ -407,7 +407,7 @@ def fg_mode_options(arch: str, generator: str) -> list[str]:
     gen = generator.lower()
     if gen == "auto":
         gen = "dlss" if arch == "nvidia" else "fsr"
-    if (arch == "nvidia" and gen == "dlss") or (arch == "intel" and gen == "xefg"):
+    if (arch == "nvidia" and gen == "dlss") or gen == "xefg":
         return ["2x", "3x", "4x", "off"]
     return ["2x", "off"]
 
