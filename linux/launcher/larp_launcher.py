@@ -353,6 +353,7 @@ class LauncherConfig:
     gamemode: bool = False
     game_performance: bool = False
     gamescope: bool = False
+    gamescope_args: str = ""
     extra: dict[str, str] = field(default_factory=dict)
     overrides: dict[str, str] = field(default_factory=dict)
 
@@ -444,6 +445,7 @@ class LauncherConfig:
         cfg.gamemode = raw.pop("LARP_GAMEMODE", "") == "1"
         cfg.game_performance = raw.pop("LARP_GAME_PERFORMANCE", "") == "1"
         cfg.gamescope = raw.pop("LARP_GAMESCOPE", "") == "1"
+        cfg.gamescope_args = raw.pop("LARP_GAMESCOPE_ARGS", "").strip()
         cfg.extra = raw
         cfg.overrides = ov
         return cfg
@@ -532,6 +534,10 @@ class LauncherConfig:
         env.setdefault("VKD3D_SHADER_DEBUG", "none")
         env.setdefault("GLIBC_TUNABLES", "glibc.pthread.rseq=0")
         env.setdefault("DISABLE_LSFGVK", "1")
+        if self.gamescope and self.gamescope_args:
+            env["LARP_GAMESCOPE_ARGS"] = self.gamescope_args
+        else:
+            env.pop("LARP_GAMESCOPE_ARGS", None)
         return env
 
     def to_env_dict(self) -> dict[str, str]:
@@ -625,6 +631,7 @@ def run_selftest() -> int:
             gamemode=True,
             game_performance=True,
             gamescope=True,
+            gamescope_args="-W 2560 -H 1440",
             overrides={"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"},
         )
         cfg.save(p)
@@ -645,6 +652,7 @@ def run_selftest() -> int:
         assert loaded.gamemode is True
         assert loaded.game_performance is True
         assert loaded.gamescope is True
+        assert loaded.gamescope_args == "-W 2560 -H 1440"
         assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
         assert env["LARP_MONITOR"] == "2"
@@ -658,6 +666,7 @@ def run_selftest() -> int:
         assert env["LARP_GAMEMODE"] == "1"
         assert env["LARP_GAME_PERFORMANCE"] == "1"
         assert env["LARP_GAMESCOPE"] == "1"
+        assert env["LARP_GAMESCOPE_ARGS"] == "-W 2560 -H 1440"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
@@ -1565,12 +1574,16 @@ def run_gui() -> int:
             self.gamemode_cb: QCheckBox | None = None
             self.gameperf_cb: QCheckBox | None = None
             self.gamescope_cb: QCheckBox | None = None
+            self.gamescope_args_edit: QLineEdit | None = None
+            self.gamescope_args_row: QWidget | None = None
+            self.p_wrap_group: SettingsGroup | None = None
             has_mh = shutil.which("mangohud") is not None
             has_gm = shutil.which("gamemoderun") is not None
             has_gp = shutil.which("game-performance") is not None
             has_gs = shutil.which("gamescope") is not None
             if has_mh or has_gm or has_gp or has_gs:
                 p_wrap = group(lv, "Launch Wrappers")
+                self.p_wrap_group = p_wrap
                 if has_gs:
                     self.gamescope_cb = QCheckBox("Enable")
                     self.gamescope_cb.setChecked(self.cfg.gamescope)
@@ -1579,6 +1592,14 @@ def run_gui() -> int:
                         "Gamescope",
                         "Wrap in Gamescope with --adaptive-sync --immediate-flips (prevents FG ghosting) and matches Resolution.",
                         self.gamescope_cb,
+                    )
+                    self.gamescope_args_edit = QLineEdit(self.cfg.gamescope_args)
+                    self.gamescope_args_edit.setPlaceholderText("e.g. -W 2560 -H 1440 --mangoapp")
+                    self.gamescope_args_edit.textChanged.connect(self._on_setting_changed)
+                    self.gamescope_args_row = p_wrap.add(
+                        "Gamescope Flags",
+                        "Extra flags passed to gamescope before -- (e.g. output size -W/-H).",
+                        self.gamescope_args_edit,
                     )
                 if has_mh:
                     self.mangohud_cb = QCheckBox("Enable")
@@ -1756,6 +1777,11 @@ def run_gui() -> int:
             self.g_up.set_row_visible(self.sharp_row, upscaler != "off")
             self.g_up.set_row_visible(self.fg_gen_row, fg_on)
             self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
+            if getattr(self, "p_wrap_group", None) is not None and getattr(self, "gamescope_args_row", None) is not None:
+                self.p_wrap_group.set_row_visible(
+                    self.gamescope_args_row,
+                    bool(self.gamescope_cb is not None and self.gamescope_cb.isChecked()),
+                )
 
         def _on_setting_changed(self, *_args: object) -> None:
             self._sync_contextual_visibility()
@@ -1935,6 +1961,8 @@ def run_gui() -> int:
                 self.cfg.game_performance = self.gameperf_cb.isChecked()
             if self.gamescope_cb is not None:
                 self.cfg.gamescope = self.gamescope_cb.isChecked()
+            if self.gamescope_args_edit is not None:
+                self.cfg.gamescope_args = self.gamescope_args_edit.text().strip()
             self.cfg.overrides = LauncherConfig.parse_env_text(self.env_edit.toPlainText())
             return self.cfg
 
