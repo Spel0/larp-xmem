@@ -69,3 +69,12 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4)** at **3440×1440 Ultrawide**, RT O
 | `WINEDEBUG`, `VKD3D_DEBUG`, `DXVK_LOG_LEVEL` | `-all` / `none` | Eliminates Wine/vkd3d/DXVK logging overhead. |
 | `GLIBC_TUNABLES` | `glibc.pthread.rseq=0` | Avoids glibc rseq overhead under Wine. |
 | `RADV_PERFTEST=nosam` | **Do NOT set** | Disables ReBAR/SAM and hurts upload performance on split-memory `larp`. |
+
+
+---
+## Credits
+
+- Mythical larp for rdna2/3 and Nvidia fixes
+- larp-amd for amd specific fixes
+- VIctory-xmem for fixes regarding shaders
+- Slaktarn700 for launcher idea and few fixes
