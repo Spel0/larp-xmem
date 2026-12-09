@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm python3-pip python3-venv libfuse2t64 patchelf curl unzip cabextract
+          sudo apt-get install -y clang lld llvm python3-pip python3-venv libfuse2t64 patchelf curl unzip cabextract librsvg2-bin appstream openssl
           # Ubuntu installs versioned clang-cl-18 without an unversioned clang-cl symlink.
           command -v clang-cl >/dev/null || sudo ln -sf "$(command -v clang)" /usr/local/bin/clang-cl
           # Install DirectXShaderCompiler (dxc) for replacement shaders (authenticated via gh to avoid 403 rate limits)
@@ -53,15 +53,50 @@ jobs:
       - name: Run hygiene and portable unit tests
         run: |
           bash -n linux/*.sh linux/appimage/*.sh
+          bash linux/tests/proton-selection.sh
+          appstreamcli validate --no-net linux/appimage/io.github.DekompileDisDih.larp_xmem.appdata.xml
           cargo test --locked -p larp-recomp -p larp-formats -p larp-core -p larp-pe
           python3 linux/launcher/larp_launcher.py --selftest
           python3 linux/launcher/tests/test_updater.py
+          python3 linux/launcher/tests/test_system_certificates.py
+          python3 linux/launcher/tests/test_https_certificates.py
           python3 linux/launcher/tests/test_process_tree.py
           python3 linux/appimage/tests/test_umu_entry.py
 
       - name: Build larp.exe and replacement shaders
         run: |
           ./linux/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: larp-appimage-input
+          path: |
+            target/x86_64-pc-windows-msvc/release/larp.exe
+            target/shader-replace/
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-24.04
+    # Build the Linux executables against an older glibc than the shader
+    # compiler requires, without relying on the retiring ubuntu-22.04 runner.
+    container: ubuntu:22.04
+    steps:
+      - name: Install packaging dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git curl python3-venv patchelf cabextract librsvg2-bin libfuse2
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/pip" install pyinstaller PySide6-Essentials Pillow
+          "$RUNNER_TEMP/venv/bin/pip" install 'umu-launcher[cli] @ git+https://github.com/Open-Wine-Components/umu-launcher.git@cf3d1b107147480c447ffbfb3f789dc74335074c'
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: larp-appimage-input
+          path: target
 
       - name: Package AppImage
         env:
@@ -81,7 +116,7 @@ jobs:
 
   release:
     if: inputs.release_tag != ''
-    needs: build
+    needs: package
     runs-on: ubuntu-26.04
     permissions:
       contents: write

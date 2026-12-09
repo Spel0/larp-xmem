@@ -108,10 +108,6 @@ pub(crate) struct Host {
     tiles_fence: ID3D12Fence,
     tiles_sent: std::sync::atomic::AtomicU64,
     tiles_waited: std::sync::atomic::AtomicU64,
-    /// Dedicated high-priority `COMPUTE` queue for AMD FSR 3.1/4 MLFG evaluation
-    /// (`LARP_FG_ASYNC_COMPUTE`) so optical flow + interpolation run on RADV's
-    /// real hardware Async Compute ring instead of stalling `queues[GRAPHICS]`.
-    fg_compute_queue: Option<ID3D12CommandQueue>,
     /// Waited on under the submission lock, for `fences[GRAPHICS]`.
     event: HANDLE,
     /// The size of a render target descriptor, for the slots of the
@@ -3257,31 +3253,6 @@ fn create() -> windows::core::Result<Host> {
         })?;
         let copy_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
-        let fg_compute_queue: Option<ID3D12CommandQueue> = if fg_async_compute_enabled() {
-            let high = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
-                Priority: D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0,
-                ..Default::default()
-            });
-            let cq = high.or_else(|_| {
-                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-                    Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
-                    ..Default::default()
-                })
-            });
-            match cq {
-                Ok(q) => {
-                    tracing::info!("frame generation: dedicated high-priority async COMPUTE queue created (LARP_FG_ASYNC_COMPUTE)");
-                    Some(q)
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "frame generation: could not create async COMPUTE queue, using graphics queue");
-                    None
-                }
-            }
-        } else {
-            None
-        };
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
@@ -3371,7 +3342,6 @@ fn create() -> windows::core::Result<Host> {
             tiles_fence,
             tiles_sent: std::sync::atomic::AtomicU64::new(0),
             tiles_waited: std::sync::atomic::AtomicU64::new(0),
-            fg_compute_queue,
             event,
             rtv_size,
             messages,
@@ -8077,17 +8047,6 @@ fn inline_small_copies(host: &Host) -> bool {
     asked.unwrap_or_else(|| host.is_uma())
 }
 
-/// `LARP_FG_ASYNC_COMPUTE`: run AMD FSR 3.1/4 MLFG evaluation on a dedicated
-/// high-priority `D3D12_COMMAND_LIST_TYPE_COMPUTE` queue (real hardware Async
-/// Compute ring on RADV). On by default; set `=0` to run MLFG inline on `GRAPHICS`.
-fn fg_async_compute_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("LARP_FG_ASYNC_COMPUTE").ok().as_deref() {
-        Some("0") | Some("off") | Some("false") => false,
-        _ => true,
-    })
-}
-
 /// `LARP_ASYNC_TEX_RECORD`: record `Host::texture_drain` `CopyTextureRegion` +
 /// `ResourceBarrier` command lists on a dedicated background thread
 /// (`larp-tex-record`) as soon as `larp-textures` workers finish detiling, so
@@ -12001,39 +11960,6 @@ impl Host {
         Ok(())
     }
 
-    pub(crate) fn has_fg_compute_queue(&self) -> bool {
-        self.fg_compute_queue.is_some()
-    }
-
-    /// Runs `list` (a closed `COMPUTE` command list) on `fg_compute_queue` after
-    /// GPU-waiting on `wait_on`, and signals `signal_fence` to `value`.
-    pub(crate) fn run_fg_compute(
-        &self,
-        list: &ID3D12GraphicsCommandList,
-        wait_on: (&ID3D12Fence, u64),
-        signal_fence: &ID3D12Fence,
-        value: u64,
-    ) -> windows::core::Result<()> {
-        let Some(cq) = &self.fg_compute_queue else {
-            return self.run_own(list, signal_fence, value);
-        };
-        // SAFETY: closed COMPUTE command list, live async compute queue and fences.
-        unsafe {
-            cq.Wait(wait_on.0, wait_on.1)?;
-            cq.ExecuteCommandLists(&[Some(list.cast()?)]);
-            cq.Signal(signal_fence, value)?;
-        }
-        Ok(())
-    }
-
-    /// Tells `queues[GRAPHICS]` to GPU-wait on `fence >= value`.
-    pub(crate) fn wait_graphics_on(&self, fence: &ID3D12Fence, value: u64) {
-        if value > 0 {
-            // SAFETY: live graphics queue and fence.
-            let _ = unsafe { self.queues[crate::queues::GRAPHICS].Wait(fence, value) };
-        }
-    }
-
     pub(crate) fn initialize_marker_layer(&self, markers: &ID3D12Resource) -> windows::core::Result<()> {
         let list = self.new_list()?;
         list.keep(markers);
@@ -15791,9 +15717,8 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 const BUFFERS: u32 = 2;
 
 /// The swap chain's back buffers: `LARP_SWAP_BUFFERS` (`2..=4`), Streamline's
-/// count when active, `3` by default on Wine/Proton when frame generation is
-/// active/asked (avoiding backbuffer acquisition stalls on discrete and UMA GPUs
-/// alike), else `2`.
+/// count when active, `3` by default on Wine UMA hosts when frame generation is
+/// active/asked (avoiding backbuffer acquisition stalls), else `2`.
 fn buffers() -> u32 {
     if crate::slfg::ready() {
         return crate::slfg::buffers();
@@ -15809,6 +15734,7 @@ fn buffers() -> u32 {
         return n;
     }
     if on_wine()
+        && is_uma_if_ready()
         && (crate::dlssfg::generated_each() > 0
             || std::env::var("LARP_FRAME_GENERATION").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "off"))
     {
@@ -18614,6 +18540,7 @@ impl Host {
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             crate::xefg::resizing();
+            crate::fsrfg_sc::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
             SHOWN_IN.store(0, Ordering::Release);
@@ -18635,6 +18562,7 @@ impl Host {
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             crate::xefg::resizing();
+            crate::fsrfg_sc::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -18673,8 +18601,10 @@ impl Host {
         // chain is theirs and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
         let xefg_live = crate::xefg::live();
+        let fsrfg_sc_live = crate::fsrfg_sc::live();
         if !streamline
             && !xefg_live
+            && !fsrfg_sc_live
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -18815,6 +18745,14 @@ impl Host {
                 } else if xefg_live {
                     let hudless = (!over.is_empty()).then_some((texture, [own.0, own.1]));
                     crate::xefg::before_present(crate::reflex::presenting(), [width, height], hudless);
+                } else if fsrfg_sc_live {
+                    let captured = if over.is_empty() { crate::hudless::presented(texture) } else { None };
+                    let hudless = if !over.is_empty() {
+                        Some((texture, crate::ffx::STATE_COMMON))
+                    } else {
+                        captured.as_ref().map(|h| (h, crate::ffx::STATE_COPY_DEST))
+                    };
+                    crate::fsrfg_sc::before_present(self, [width, height], format, hudless);
                 }
                 presented(p.swap_chain.Present(0, present_flags()));
                 if streamline {
@@ -18948,6 +18886,15 @@ impl Host {
                         &desc,
                     ) {
                         xefg_sc
+                    } else if let Some(fsr_sc) = crate::fsrfg_sc::create_swap_chain(
+                        &self.device,
+                        &self.queues[crate::queues::GRAPHICS],
+                        &factory,
+                        hwnd,
+                        &desc,
+                        self.is_amd(),
+                    ) {
+                        fsr_sc
                     } else {
                         factory
                             .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?

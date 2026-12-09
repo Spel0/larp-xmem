@@ -61,6 +61,7 @@ pub mod xefg;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
+pub(crate) mod fsrfg_sc;
 mod mvfg;
 pub mod capture;
 pub mod console;
