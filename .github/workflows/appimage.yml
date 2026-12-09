@@ -85,7 +85,10 @@ jobs:
       - name: Install packaging dependencies
         run: |
           apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git curl python3-venv patchelf cabextract librsvg2-bin libfuse2
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git curl python3-venv patchelf cabextract librsvg2-bin libfuse2 binutils \
+            libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-xfixes0 libxcb-shape0 libxcb-sync1 \
+            libxcb-xkb1 libx11-xcb1 libegl1 libgl1 libfontconfig1 libfreetype6 xvfb xauth
           python3 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/venv/bin/pip" install pyinstaller PySide6-Essentials Pillow
@@ -97,6 +100,9 @@ jobs:
         with:
           name: larp-appimage-input
           path: target
+
+      - name: Check launcher on X11
+        run: xvfb-run -a env QT_QPA_PLATFORM=xcb python3 linux/launcher/tests/gui_regression.py
 
       - name: Package AppImage
         env:
