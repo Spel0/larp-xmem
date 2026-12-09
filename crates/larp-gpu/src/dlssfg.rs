@@ -927,7 +927,7 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !((crate::slfg::live() || crate::xefg::live()) && asked() != 0) {
+    if generated_each() == 0 && !((crate::slfg::live() || crate::xefg::live() || crate::fsrfg_sc::live()) && asked() != 0) {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -3001,6 +3001,37 @@ pub(crate) struct ForStreamline {
     vectors_jittered: bool,
     /// Held until a later present (the copies the tags name).
     pub keep: Box<dyn std::any::Any + Send>,
+}
+
+/// Camera and motion-vector metadata extracted from [`ForStreamline`] for
+/// AMD's `FfxFrameInterpolationSwapChain` (`crate::fsrfg_sc`).
+pub(crate) struct FsrCameraInputs {
+    pub axes: [[f32; 3]; 4],
+    pub near: f32,
+    pub far: f32,
+    pub fov: f32,
+    pub jitter: [f32; 2],
+    pub reset: bool,
+    pub depth_inverted: bool,
+    pub vectors_jittered: bool,
+    pub vectors_at_output: bool,
+}
+
+impl ForStreamline {
+    pub(crate) fn fsr_inputs(&self, output: [u32; 2]) -> Option<FsrCameraInputs> {
+        let cam = self.camera.as_ref()?;
+        Some(FsrCameraInputs {
+            axes: cam.view.axes(),
+            near: self.projection.near,
+            far: self.projection.far,
+            fov: self.projection.fov,
+            jitter: self.jitter,
+            reset: self.reset,
+            depth_inverted: self.depth_inverted,
+            vectors_jittered: self.vectors_jittered,
+            vectors_at_output: self.vectors_size == output,
+        })
+    }
 }
 
 /// The title's camera of a frame given to Streamline, and of the frame given

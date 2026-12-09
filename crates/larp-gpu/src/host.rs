@@ -18540,6 +18540,7 @@ impl Host {
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             crate::xefg::resizing();
+            crate::fsrfg_sc::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
             SHOWN_IN.store(0, Ordering::Release);
@@ -18561,6 +18562,7 @@ impl Host {
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             crate::xefg::resizing();
+            crate::fsrfg_sc::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -18599,8 +18601,10 @@ impl Host {
         // chain is theirs and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
         let xefg_live = crate::xefg::live();
+        let fsrfg_sc_live = crate::fsrfg_sc::live();
         if !streamline
             && !xefg_live
+            && !fsrfg_sc_live
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -18741,6 +18745,14 @@ impl Host {
                 } else if xefg_live {
                     let hudless = (!over.is_empty()).then_some((texture, [own.0, own.1]));
                     crate::xefg::before_present(crate::reflex::presenting(), [width, height], hudless);
+                } else if fsrfg_sc_live {
+                    let captured = if over.is_empty() { crate::hudless::presented(texture) } else { None };
+                    let hudless = if !over.is_empty() {
+                        Some((texture, crate::ffx::STATE_COMMON))
+                    } else {
+                        captured.as_ref().map(|h| (h, crate::ffx::STATE_COPY_DEST))
+                    };
+                    crate::fsrfg_sc::before_present(self, [width, height], format, hudless);
                 }
                 presented(p.swap_chain.Present(0, present_flags()));
                 if streamline {
@@ -18874,6 +18886,15 @@ impl Host {
                         &desc,
                     ) {
                         xefg_sc
+                    } else if let Some(fsr_sc) = crate::fsrfg_sc::create_swap_chain(
+                        &self.device,
+                        &self.queues[crate::queues::GRAPHICS],
+                        &factory,
+                        hwnd,
+                        &desc,
+                        self.is_amd(),
+                    ) {
+                        fsr_sc
                     } else {
                         factory
                             .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
