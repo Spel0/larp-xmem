@@ -330,6 +330,7 @@ class LauncherConfig:
     game_exe: str = ""
     proton_path: str = ""
     resolution: str = ""
+    monitor: str = ""
     display_mode: str = "borderless"
     hdr: str = "auto"
     ultrawide_hud: str = "1"
@@ -404,6 +405,8 @@ class LauncherConfig:
         cfg.game_exe = raw.pop("LARP_GAME_EXE", cfg.game_exe)
         cfg.proton_path = raw.pop("PROTONPATH", cfg.proton_path)
         cfg.resolution = raw.pop("LARP_RESOLUTION", cfg.resolution)
+        mon_raw = raw.pop("LARP_MONITOR", "").strip().lower()
+        cfg.monitor = "" if mon_raw in ("", "auto", "primary", "default", "0") else mon_raw
         cfg.display_mode = raw.pop("LARP_DISPLAY_MODE", "") or "borderless"
         cfg.hdr = raw.pop("LARP_HDR", "") or "auto"
         uw_raw = raw.pop("LARP_EXPERIMENTAL_VIRTUAL_HUD", "").strip().lower()
@@ -451,6 +454,10 @@ class LauncherConfig:
         if self.proton_path:
             env["PROTONPATH"] = self.proton_path
         env["LARP_RESOLUTION"] = self.resolution or "1920x1080"
+        if self.monitor and self.monitor != "auto":
+            env["LARP_MONITOR"] = self.monitor
+        else:
+            env.pop("LARP_MONITOR", None)
         env["LARP_DISPLAY_MODE"] = self.display_mode or "borderless"
         env["LARP_HDR"] = self.hdr or "auto"
         if is_ultrawide_resolution(env["LARP_RESOLUTION"]):
@@ -600,6 +607,7 @@ def run_selftest() -> int:
             larp_home=td,
             game_exe="/tmp/game.exe",
             resolution="3440x1440",
+            monitor="2",
             display_mode="fullscreen",
             hdr="on",
             ultrawide_hud="1",
@@ -618,6 +626,7 @@ def run_selftest() -> int:
         cfg.save(p)
         loaded = LauncherConfig.load(p)
         assert loaded.resolution == "3440x1440"
+        assert loaded.monitor == "2"
         assert loaded.display_mode == "fullscreen"
         assert loaded.hdr == "on"
         assert loaded.ultrawide_hud == "1"
@@ -633,6 +642,7 @@ def run_selftest() -> int:
         assert loaded.game_performance is True
         assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
+        assert env["LARP_MONITOR"] == "2"
         assert env["LARP_DISPLAY_MODE"] == "fullscreen"
         assert env["LARP_HDR"] == "on"
         assert env["LARP_EXPERIMENTAL_VIRTUAL_HUD"] == "1"
@@ -1272,6 +1282,33 @@ def run_gui() -> int:
 
             # Card 1: Display
             g_disp = group(gv, "Display")
+            self.mon_cb = ComboBox()
+            self.mon_cb.addItem("Auto (Primary)", "")
+            primary_screen = QApplication.primaryScreen()
+            screens = list(QApplication.screens())
+            screens.sort(key=lambda s: (s != primary_screen, s.geometry().x(), s.geometry().y()))
+            for idx, scr in enumerate(screens, start=1):
+                geo = scr.geometry()
+                dpr = scr.devicePixelRatio() or 1.0
+                pw = int(round(geo.width() * dpr))
+                ph = int(round(geo.height() * dpr))
+                hz = int(round(scr.refreshRate()))
+                name = scr.name() or f"Display {idx}"
+                hz_part = f" @ {hz} Hz" if 30 <= hz <= 360 else ""
+                prim_part = " [Primary]" if scr == primary_screen else ""
+                self.mon_cb.addItem(f"{idx}: {name} ({pw}×{ph}{hz_part}){prim_part}", str(idx))
+            if self.cfg.monitor and all(
+                self.mon_cb.itemData(i) != self.cfg.monitor for i in range(self.mon_cb.count())
+            ):
+                self.mon_cb.addItem(f"Monitor {self.cfg.monitor}", self.cfg.monitor)
+            mon_idx = next(
+                (i for i in range(self.mon_cb.count()) if self.mon_cb.itemData(i) == self.cfg.monitor),
+                0,
+            )
+            self.mon_cb.setCurrentIndex(mon_idx)
+            self.mon_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("Monitor", "Display to open the game window on (primary first, then left-to-right).", self.mon_cb)
+
             self.res_cb = ComboBox()
             self.res_cb.setEditable(True)
             res_options = list(RESOLUTIONS)
@@ -1850,6 +1887,7 @@ def run_gui() -> int:
             self.cfg.larp_home = self.home_edit.text().strip()
             self.cfg.proton_path = str(self.proton_cb.currentData() or "")
             self.cfg.resolution = self.res_cb.currentText().strip()
+            self.cfg.monitor = str(self.mon_cb.currentData() or "")
             self.cfg.display_mode = str(self.mode_cb.currentData() or "borderless")
             self.cfg.hdr = str(self.hdr_cb.currentData() or "auto")
             self.cfg.ultrawide_hud = str(self.uw_hud_cb.currentData() or "1")

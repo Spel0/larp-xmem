@@ -18117,15 +18117,18 @@ impl Host {
                 // The monitor in its own pixels, as the swap chain's are, whatever
                 // the process declared of itself (one that declared nothing is told
                 // a monitor scaled by its DPI).
-                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let was = SetThreadDpiAwarenessContext(PER_MONITOR);
-                let known = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
-                if was != 0 {
-                    SetThreadDpiAwarenessContext(was);
-                }
-                if known {
-                    let mw = (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32;
-                    let mh = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32;
+                let rect = configured_monitor().or_else(|| {
+                    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let was = SetThreadDpiAwarenessContext(PER_MONITOR);
+                    let known = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool();
+                    if was != 0 {
+                        SetThreadDpiAwarenessContext(was);
+                    }
+                    known.then_some(mi.rcMonitor)
+                });
+                if let Some(rc) = rect {
+                    let mw = (rc.right - rc.left).max(0) as u32;
+                    let mh = (rc.bottom - rc.top).max(0) as u32;
                     tracing::info!(
                         "swap chain {width}x{height} on a {mw}x{mh} monitor{}",
                         if width > mw || height > mh {
@@ -18209,6 +18212,21 @@ impl Host {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            if let Some(rc) = configured_monitor() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd),
+                    WM_APP_MOVE_MONITOR,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+                tracing::info!(
+                    left = rc.left,
+                    top = rc.top,
+                    width = rc.right - rc.left,
+                    height = rc.bottom - rc.top,
+                    "monitor: move to configured monitor queued on window thread"
+                );
+            }
             // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
@@ -19250,6 +19268,103 @@ pub fn on_alt_enter(switched: fn(bool)) {
 }
 /// The window back as it was, if it is borderless ([`set_borderless`]).
 const WM_APP_WINDOWED: u32 = 0x8000 + 0x4D;
+/// Moves the shown window onto the monitor selected by `LARP_MONITOR` on its own thread.
+const WM_APP_MOVE_MONITOR: u32 = 0x8000 + 0x4E;
+
+/// Resolves the target monitor rectangle requested by `LARP_MONITOR` (`1`-based index:
+/// primary monitor first, then left-to-right by virtual desktop position). Returns `None`
+/// when unset, `auto`, `primary`, or invalid.
+fn configured_monitor() -> Option<RECT> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+    const PER_MONITOR: isize = -4;
+
+    let raw = std::env::var("LARP_MONITOR").ok()?;
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || matches!(trimmed.as_str(), "auto" | "primary" | "default" | "0") {
+        return None;
+    }
+    let idx: usize = match trimmed.parse::<usize>() {
+        Ok(n) if n >= 1 => n,
+        _ => {
+            tracing::warn!(value = %raw, "LARP_MONITOR: expected a 1-based monitor index (e.g. 1, 2) or auto");
+            return None;
+        }
+    };
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetThreadDpiAwarenessContext(context: isize) -> isize;
+    }
+
+    unsafe extern "system" fn collect_monitor(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> windows::core::BOOL {
+        // SAFETY: `lparam` points to the caller's stack `Vec<(bool, RECT)>` for the
+        // duration of `EnumDisplayMonitors`.
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<(bool, RECT)>) };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `hmon` was supplied by `EnumDisplayMonitors` and `info.cbSize` is initialized.
+        if unsafe { GetMonitorInfoW(hmon, &mut info).as_bool() } {
+            let primary = (info.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+            list.push((primary, info.rcMonitor));
+        }
+        windows::core::BOOL(1)
+    }
+
+    let mut monitors: Vec<(bool, RECT)> = Vec::new();
+    // SAFETY: per-monitor DPI awareness is temporarily enabled and restored; `monitors`
+    // outlives the synchronous `EnumDisplayMonitors` call.
+    unsafe {
+        let was = SetThreadDpiAwarenessContext(PER_MONITOR);
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(std::ptr::from_mut(&mut monitors) as isize),
+        );
+        if was != 0 {
+            SetThreadDpiAwarenessContext(was);
+        }
+    }
+    // Sort deterministically to match the launcher: primary first, then left-to-right, top-to-bottom.
+    monitors.sort_by_key(|(primary, rc)| (!*primary, rc.left, rc.top));
+    if let Some((_, rc)) = monitors.get(idx - 1) {
+        Some(*rc)
+    } else {
+        tracing::warn!(
+            requested = idx,
+            available = monitors.len(),
+            "LARP_MONITOR: requested monitor index out of range; using default monitor"
+        );
+        None
+    }
+}
+
+/// Moves `hwnd` onto the monitor selected by `LARP_MONITOR` (on the window's own thread).
+fn move_to_configured_monitor(hwnd: HWND) {
+    let Some(rc) = configured_monitor() else {
+        return;
+    };
+    // SAFETY: `hwnd` is our shown window on its own Win32 thread; position update only.
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            rc.left,
+            rc.top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+}
 
 /// Makes the shown window borderless over its monitor (`on`) or puts it
 /// back as it was, as Alt+Enter does, on the window's own thread. False if
@@ -19273,6 +19388,10 @@ pub fn set_borderless(on: bool) -> bool {
 }
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    if message == WM_APP_MOVE_MONITOR && hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
+        move_to_configured_monitor(HWND(hwnd));
+        return true;
+    }
     if message == WM_APP_BORDERLESS && hwnd as usize == SHOWN_IN.load(Ordering::Acquire) {
         if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             switch_borderless(HWND(hwnd));
@@ -19407,20 +19526,22 @@ fn switch_borderless(hwnd: HWND) {
             return;
         }
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetWindowPlacement(hwnd, &mut placement).is_err()
-            || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
-        {
+        let target_rect = configured_monitor().or_else(|| {
+            let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor)
+                .as_bool()
+                .then_some(monitor.rcMonitor)
+        });
+        let Some(m) = GetWindowPlacement(hwnd, &mut placement).is_ok().then_some(target_rect).flatten() else {
             tracing::warn!("Alt+Enter: the window's place or its monitor is not known; the window stays as it is");
             return;
-        }
+        };
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let frame = WS_OVERLAPPEDWINDOW.0 as isize;
         let edges = (WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE).0 as isize;
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !edges);
-        let m = monitor.rcMonitor;
         // Only trim 1px off borderless height when the swap chain exceeds the monitor's
         // dimensions (or opted in via LARP_NO_TEARING=1 / LARP_BORDERLESS_COMPOSED=1),
         // keeping full monitor height for normal native-resolution / G-SYNC setups
