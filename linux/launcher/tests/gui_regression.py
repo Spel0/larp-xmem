@@ -83,6 +83,20 @@ with tempfile.TemporaryDirectory() as tmp:
         vignette.click()
         assert launcher.read_title_settings(str(home_b))["film_grain"] == "off"
         assert launcher.read_title_settings(str(home_a))["vignette"] == "off"
+        win._switch_page(1)
+        win.log_view.clear()
+        class OutputChunks:
+            chunks = [b"\x1b[3", b"2mINFO\x1b[0m caf\xc3", b"\xa9\nlast"]
+            def readAllStandardOutput(self):
+                return self.chunks.pop(0)
+        win.proc = OutputChunks()
+        for _ in range(3):
+            win._on_output()
+        assert win.log_view.toPlainText() == "INFO café"
+        assert win.nav_group.button(2).text() == "LIVE OUTPUT •"
+        win._append_output(win.log_filter.flush())
+        assert win.log_view.toPlainText() == "INFO café\nlast"
+        win.proc = None
         win.resize(850, 700)
         app.processEvents()
         grid = win.stack.widget(1).widget()
@@ -95,6 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert grid.column_containers[1].layout().indexOf(grid.columns[2]) == 1
         win._switch_page(2)
         app.processEvents()
+        assert win.nav_group.button(2).text() == "LIVE OUTPUT"
         assert win.log_view.isVisible() and win.play_btn.isVisible()
         print("launcher GUI regression: OK")
         return 0

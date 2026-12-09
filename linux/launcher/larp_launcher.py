@@ -12,8 +12,10 @@ Supports `--selftest` for headless CI validation.
 """
 from __future__ import annotations
 
+import codecs
 import math
 import os
+import re
 import signal
 import shlex
 import sys
@@ -849,6 +851,32 @@ def detect_non_default_settings(cfg: LauncherConfig, path: Path | None = None) -
     return diffs
 
 
+ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+class LogFilter:
+    """Decode streaming output and remove terminal formatting from complete lines."""
+
+    def __init__(self) -> None:
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self.pending = ""
+
+    def feed(self, data: bytes) -> list[str]:
+        self.pending += self.decoder.decode(data)
+        *lines, self.pending = self.pending.split("\n")
+        return [self.clean(line) for line in lines]
+
+    def flush(self) -> list[str]:
+        tail = self.pending + self.decoder.decode(b"", final=True)
+        self.pending = ""
+        self.decoder.reset()
+        return [self.clean(tail)] if tail else []
+
+    @staticmethod
+    def clean(line: str) -> str:
+        return ANSI_RE.sub("", line.rstrip("\r").rsplit("\r", 1)[-1])
+
+
 def process_stat(pid: int) -> tuple[int, int] | None:
     """Return parent PID and start time, excluding processes that have exited."""
     try:
@@ -903,6 +931,11 @@ def run_selftest() -> int:
     assert updater.is_newer("1.0.0", "1.1.0") is True
     assert updater.is_newer("1.1.0", "1.0.0") is False
     assert updater.is_newer("dev", "1.1.0") is False
+    log = LogFilter()
+    assert log.feed(b"\x1b[3") == []
+    assert log.feed(b"2mWARN\x1b[0m caf\xc3") == []
+    assert log.feed(b"\xa9\r\nprogress 1\rprogress 2\nrest") == ["WARN café", "progress 2"]
+    assert log.flush() == ["rest"]
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "linux.env"
         cfg = LauncherConfig(
@@ -1664,6 +1697,7 @@ def run_gui() -> int:
                 else:
                     self.cfg.resolution = "1920x1080"
             self.proc: QProcess | None = None
+            self.log_filter = LogFilter()
             self._launch_after_setup = False
             self._stopping = False
             self._stop_tree: list[tuple[int, int]] = []
@@ -2184,7 +2218,7 @@ def run_gui() -> int:
             self.log_view = QPlainTextEdit()
             self.log_view.setReadOnly(True)
             self.log_view.setMinimumHeight(200)
-            self.log_view.setMaximumBlockCount(1500)
+            self.log_view.setMaximumBlockCount(5000)
             settings = QScrollArea()
             settings.setWidgetResizable(True)
             settings.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -2503,6 +2537,8 @@ def run_gui() -> int:
             button = self.nav_group.button(idx)
             if button:
                 button.setChecked(True)
+                if idx == 2:
+                    button.setText("LIVE OUTPUT")
             self.bg.set_dim(0.0 if idx == 0 else 0.65)
 
         def _sync_chips(self) -> None:
@@ -2626,6 +2662,7 @@ def run_gui() -> int:
                 else:
                     env.pop("LD_LIBRARY_PATH", None)
             env.update(cfg.to_env_dict())
+            self.log_filter = LogFilter()
             self.proc = QProcess(self)
             self.proc.setProcessChannelMode(QProcess.MergedChannels)
             qenv = self.proc.processEnvironment()
@@ -2697,11 +2734,18 @@ def run_gui() -> int:
 
         def _on_output(self) -> None:
             if self.proc:
-                data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", errors="replace")
-                if data:
-                    self.log_view.appendPlainText(data.rstrip())
+                self._append_output(self.log_filter.feed(bytes(self.proc.readAllStandardOutput())))
+
+        def _append_output(self, lines: list[str]) -> None:
+            if not lines:
+                return
+            self.log_view.appendPlainText("\n".join(lines))
+            if self.stack.currentIndex() != 2:
+                self.nav_group.button(2).setText("LIVE OUTPUT •")
 
         def _on_finished(self, code: int) -> None:
+            self._on_output()
+            self._append_output(self.log_filter.flush())
             if self._stopping:
                 self._stopped_exit_code = code
                 return
