@@ -352,6 +352,7 @@ class LauncherConfig:
     mangohud: bool = False
     gamemode: bool = False
     game_performance: bool = False
+    gamescope: bool = False
     extra: dict[str, str] = field(default_factory=dict)
     overrides: dict[str, str] = field(default_factory=dict)
 
@@ -442,6 +443,7 @@ class LauncherConfig:
         cfg.mangohud = raw.pop("LARP_MANGOHUD", "") == "1"
         cfg.gamemode = raw.pop("LARP_GAMEMODE", "") == "1"
         cfg.game_performance = raw.pop("LARP_GAME_PERFORMANCE", "") == "1"
+        cfg.gamescope = raw.pop("LARP_GAMESCOPE", "") == "1"
         cfg.extra = raw
         cfg.overrides = ov
         return cfg
@@ -514,6 +516,7 @@ class LauncherConfig:
             (self.mangohud, "LARP_MANGOHUD"),
             (self.gamemode, "LARP_GAMEMODE"),
             (self.game_performance, "LARP_GAME_PERFORMANCE"),
+            (self.gamescope, "LARP_GAMESCOPE"),
         ):
             if flag:
                 env[key] = "1"
@@ -621,6 +624,7 @@ def run_selftest() -> int:
             mangohud=True,
             gamemode=True,
             game_performance=True,
+            gamescope=True,
             overrides={"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"},
         )
         cfg.save(p)
@@ -640,6 +644,7 @@ def run_selftest() -> int:
         assert loaded.mangohud is True
         assert loaded.gamemode is True
         assert loaded.game_performance is True
+        assert loaded.gamescope is True
         assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
         assert env["LARP_MONITOR"] == "2"
@@ -652,6 +657,7 @@ def run_selftest() -> int:
         assert env["LARP_MANGOHUD"] == "1"
         assert env["LARP_GAMEMODE"] == "1"
         assert env["LARP_GAME_PERFORMANCE"] == "1"
+        assert env["LARP_GAMESCOPE"] == "1"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
@@ -1558,11 +1564,22 @@ def run_gui() -> int:
             self.mangohud_cb: QCheckBox | None = None
             self.gamemode_cb: QCheckBox | None = None
             self.gameperf_cb: QCheckBox | None = None
+            self.gamescope_cb: QCheckBox | None = None
             has_mh = shutil.which("mangohud") is not None
             has_gm = shutil.which("gamemoderun") is not None
             has_gp = shutil.which("game-performance") is not None
-            if has_mh or has_gm or has_gp:
+            has_gs = shutil.which("gamescope") is not None
+            if has_mh or has_gm or has_gp or has_gs:
                 p_wrap = group(lv, "Launch Wrappers")
+                if has_gs:
+                    self.gamescope_cb = QCheckBox("Enable")
+                    self.gamescope_cb.setChecked(self.cfg.gamescope)
+                    self.gamescope_cb.stateChanged.connect(self._on_setting_changed)
+                    p_wrap.add(
+                        "Gamescope",
+                        "Wrap in Gamescope with --adaptive-sync --immediate-flips (prevents FG ghosting) and matches Resolution.",
+                        self.gamescope_cb,
+                    )
                 if has_mh:
                     self.mangohud_cb = QCheckBox("Enable")
                     self.mangohud_cb.setChecked(self.cfg.mangohud)
@@ -1916,6 +1933,8 @@ def run_gui() -> int:
                 self.cfg.gamemode = self.gamemode_cb.isChecked()
             if self.gameperf_cb is not None:
                 self.cfg.game_performance = self.gameperf_cb.isChecked()
+            if self.gamescope_cb is not None:
+                self.cfg.gamescope = self.gamescope_cb.isChecked()
             self.cfg.overrides = LauncherConfig.parse_env_text(self.env_edit.toPlainText())
             return self.cfg
 

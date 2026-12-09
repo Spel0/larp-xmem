@@ -324,13 +324,19 @@ case "$GPU_VENDOR" in
 esac
 
 # HDR10 on Linux/Proton requires the Wayland driver + PROTON_ENABLE_HDR=1.
+# Skip forcing PROTON_ENABLE_WAYLAND when launching inside Gamescope (XWayland).
+if [[ "${LARP_GAMESCOPE:-0}" == "1" ]] && command -v gamescope >/dev/null 2>&1 && [[ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]]; then
+  export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-0}"
+fi
 case "${LARP_HDR:-auto}" in
   on|1|true|yes)
-    export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+    if [[ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" && "${LARP_GAMESCOPE:-0}" != "1" ]]; then
+      export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+    fi
     export PROTON_ENABLE_HDR="${PROTON_ENABLE_HDR:-1}"
     ;;
   auto)
-    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" && "${LARP_GAMESCOPE:-0}" != "1" ]]; then
       export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
       export PROTON_ENABLE_HDR="${PROTON_ENABLE_HDR:-1}"
     fi
@@ -435,6 +441,22 @@ if [[ "$NO_TAIL" -eq 0 ]]; then
 fi
 
 LAUNCH_CMD=()
+if [[ "${LARP_GAMESCOPE:-0}" == "1" ]] && command -v gamescope >/dev/null 2>&1 && [[ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]]; then
+  LAUNCH_CMD+=(gamescope)
+  if [[ "${LARP_RESOLUTION:-}" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+    LAUNCH_CMD+=(-w "${BASH_REMATCH[1]}" -h "${BASH_REMATCH[2]}")
+  fi
+  LAUNCH_CMD+=(-f --adaptive-sync --immediate-flips)
+  case "${LARP_HDR:-auto}" in
+    on|1|true|yes) LAUNCH_CMD+=(--hdr-enabled) ;;
+  esac
+  if [[ -n "${LARP_GAMESCOPE_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    _gs_extra=(${LARP_GAMESCOPE_ARGS})
+    LAUNCH_CMD+=("${_gs_extra[@]}")
+  fi
+  LAUNCH_CMD+=(--)
+fi
 if [[ "${LARP_GAME_PERFORMANCE:-0}" == "1" ]] && command -v game-performance >/dev/null 2>&1; then
   LAUNCH_CMD+=(game-performance)
 fi
