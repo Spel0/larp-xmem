@@ -8205,13 +8205,13 @@ fn tex_record_worker() {
 /// `LARP_ASYNC_MIPS_RECORD`: record `mips_send` `CopyTextureRegion` +
 /// `ResourceBarrier` command lists on a dedicated background thread
 /// (`larp-mips-record`) so the GPU submit thread only submits already-closed
-/// command lists. On by default under Wine/Proton; set `=0` to record inline.
+/// command lists. Off by default (record inline); set `=1` to enable.
 fn async_mips_record() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| match std::env::var("LARP_ASYNC_MIPS_RECORD").ok().as_deref() {
         Some("0") | Some("off") | Some("false") => false,
         Some("1") | Some("on") | Some("true") => true,
-        _ => on_wine(),
+        _ => false,
     })
 }
 
