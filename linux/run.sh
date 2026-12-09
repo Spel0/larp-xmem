@@ -221,6 +221,9 @@ case "$GPU_VENDOR" in
     export __GL_SHADER_DISK_CACHE="${__GL_SHADER_DISK_CACHE:-1}"
     export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP="${__GL_SHADER_DISK_CACHE_SKIP_CLEANUP:-1}"
     export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-$LARP_LINUX_CACHE/gl-shader-cache}"
+    # Keep NVIDIA's v4 (64-bit offset) disk cache format when using a custom cache path,
+    # otherwise the driver falls back to v3 (32-bit offsets) and recompiles past 4 GiB.
+    export __GL_SHADER_DISK_CACHE_FORMAT_COMPATIBILITY="${__GL_SHADER_DISK_CACHE_FORMAT_COMPATIBILITY:-0}"
 
     if [[ -e "$LARP_LINUX_DLSS_DIR/nvngx_dlss.dll" ]]; then
       export LARP_DLSS_PATH="${LARP_DLSS_PATH:-$(larp_to_wine_path "$LARP_LINUX_DLSS_DIR")}"
@@ -252,9 +255,15 @@ case "$GPU_VENDOR" in
       int8)
         export PROTON_FSR4_RDNA3_UPGRADE="${PROTON_FSR4_RDNA3_UPGRADE:-1}"
         export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+        export FSR4_MODEL="${FSR4_MODEL:-int8}"
+        case ",${DXIL_SPIRV_CONFIG:-}," in
+          *,wmma_rdna3_workaround,*) ;;
+          ,,) export DXIL_SPIRV_CONFIG="wmma_rdna3_workaround" ;;
+          *) export DXIL_SPIRV_CONFIG="${DXIL_SPIRV_CONFIG},wmma_rdna3_workaround" ;;
+        esac
         ;;
       off|none|3.1)
-        unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE
+        unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE FSR4_MODEL
         ;;
       fp8|"")
         if larp_proton_has_fsr4 "$PROTON_DIR"; then

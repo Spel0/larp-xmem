@@ -127,6 +127,34 @@ TITLE_RT_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
     ("volumetrics_quality", "Volumetrics / Fog", "Volumetric fog and light-shaft quality.", QUALITY_CHOICES),
     ("local_shadow_quality", "Local Shadows", "Rasterized local light shadow quality.", QUALITY_CHOICES),
 ]
+FOV_CHOICES: list[tuple[str, str]] = [
+    ("Console Default", "default"),
+    ("80°", "80"),
+    ("85°", "85"),
+    ("90°", "90"),
+    ("95°", "95"),
+    ("100°", "100"),
+    ("105°", "105"),
+    ("110°", "110"),
+    ("115°", "115"),
+    ("120°", "120"),
+]
+TITLE_POSTFX_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
+    ("vignette", "Vignette", "Darkened corners and edges of the picture (Off removes vignette).", RT_SWITCH_CHOICES),
+    ("motion_blur", "Motion Blur", "Camera and object motion blur.", RT_SWITCH_CHOICES),
+    ("film_grain", "Film Grain", "Experimental: film-grain noise overlay.", RT_SWITCH_CHOICES),
+    ("lens_flares", "Lens Flares", "Experimental: bright light and sun lens flares.", RT_SWITCH_CHOICES),
+]
+TITLE_FOV_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
+    ("fov_third_on_foot", "FOV: 3rd Person (On Foot)", "Horizontal FOV at 16:9 behind character on foot.", FOV_CHOICES),
+    ("fov_third_vehicle", "FOV: 3rd Person (Vehicle)", "Horizontal FOV at 16:9 behind vehicle.", FOV_CHOICES),
+    ("fov_first_on_foot", "FOV: 1st Person (On Foot)", "Horizontal FOV at 16:9 in first-person on foot.", FOV_CHOICES),
+    ("fov_first_vehicle", "FOV: 1st Person (Vehicle)", "Horizontal FOV at 16:9 in first-person in vehicle.", FOV_CHOICES),
+]
+TITLE_PICTURE_KEY_SET: set[str] = {k for k, _, _, _ in TITLE_POSTFX_KEYS + TITLE_FOV_KEYS}
+ALL_TITLE_SETTINGS_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = (
+    TITLE_RT_KEYS + TITLE_POSTFX_KEYS + TITLE_FOV_KEYS
+)
 GRAPHICS_PRESETS: list[tuple[str, str, dict[str, str]]] = [
     (
         "High FPS (Light RT)",
@@ -169,7 +197,7 @@ def title_settings_ini_path(larp_home: str) -> Path:
 
 
 def read_title_settings(larp_home: str) -> dict[str, str]:
-    out = {k: "default" for k, _, _, _ in TITLE_RT_KEYS}
+    out = {k: "default" for k, _, _, _ in ALL_TITLE_SETTINGS_KEYS}
     path = title_settings_ini_path(larp_home)
     if not path.is_file():
         return out
@@ -190,9 +218,19 @@ def write_title_settings(larp_home: str, values: dict[str, str]) -> None:
         if all(v == "default" for v in values.values()):
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        lines = ["[untested]"]
-        for k, _, _, _ in TITLE_RT_KEYS:
-            lines.append(f"{k} = {values.get(k, 'default')}")
+        lines: list[str] = []
+        pic_missing = [k for k, _, _, _ in (TITLE_POSTFX_KEYS + TITLE_FOV_KEYS) if values.get(k, "default") != "default"]
+        if pic_missing:
+            lines.append("[picture]")
+            for k in pic_missing:
+                lines.append(f"{k} = {values[k]}")
+        rt_missing = [k for k, _, _, _ in TITLE_RT_KEYS if values.get(k, "default") != "default"]
+        if rt_missing:
+            if lines:
+                lines.append("")
+            lines.append("[untested]")
+            for k in rt_missing:
+                lines.append(f"{k} = {values[k]}")
         path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
         return
     raw = path.read_text(encoding="utf-8", errors="replace")
@@ -209,13 +247,28 @@ def write_title_settings(larp_home: str, values: dict[str, str]) -> None:
                 seen.add(key)
                 continue
         out_lines.append(line)
-    missing = [k for k in values if k not in seen and values[k] != "default"]
-    if missing:
+    missing_pic = [k for k in values if k not in seen and values[k] != "default" and k in TITLE_PICTURE_KEY_SET]
+    missing_rt = [k for k in values if k not in seen and values[k] != "default" and k not in TITLE_PICTURE_KEY_SET]
+    if missing_pic:
+        if not any(l.strip().lower() == "[picture]" for l in out_lines):
+            out_lines.append("")
+            out_lines.append("[picture]")
+            for k in missing_pic:
+                out_lines.append(f"{k} = {values[k]}")
+        else:
+            idx = next(i for i, l in enumerate(out_lines) if l.strip().lower() == "[picture]") + 1
+            for k in reversed(missing_pic):
+                out_lines.insert(idx, f"{k} = {values[k]}")
+    if missing_rt:
         if not any(l.strip().lower() == "[untested]" for l in out_lines):
             out_lines.append("")
             out_lines.append("[untested]")
-        for k in missing:
-            out_lines.append(f"{k} = {values[k]}")
+            for k in missing_rt:
+                out_lines.append(f"{k} = {values[k]}")
+        else:
+            idx = next(i for i, l in enumerate(out_lines) if l.strip().lower() == "[untested]") + 1
+            for k in reversed(missing_rt):
+                out_lines.insert(idx, f"{k} = {values[k]}")
     path.write_text(eol.join(out_lines) + eol, encoding="utf-8")
 
 
@@ -469,6 +522,7 @@ class LauncherConfig:
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
+    low_latency: bool = True
     frame_rate: str = ""
     console: str = "series-x"
     texture_detail: str = "full"
@@ -561,6 +615,11 @@ class LauncherConfig:
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
         if cfg.fsr_fg_version.lower() == "default":
             cfg.fsr_fg_version = ""
+        reflex_raw = raw.pop("LARP_REFLEX", None)
+        if reflex_raw is None:
+            cfg.low_latency = True
+        else:
+            cfg.low_latency = reflex_raw.strip().lower() not in ("off", "0", "false", "no")
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
         cfg.console = raw.pop("LARP_CONSOLE", "").strip().lower() or "series-x"
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
@@ -619,6 +678,7 @@ class LauncherConfig:
             env["LARP_FSR_FG_VERSION"] = self.fsr_fg_version
         else:
             env.pop("LARP_FSR_FG_VERSION", None)
+        env["LARP_REFLEX"] = "on" if self.low_latency else "off"
         if self.frame_rate:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
@@ -1675,6 +1735,15 @@ def run_gui() -> int:
             self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fsr_fg_ver_row = self.g_up.add("FSR FG Version", "Pin FSR frame generation version (3.1 or 4.0).", self.fsr_fg_ver_cb)
 
+            self.low_latency_cb = QCheckBox("Enable")
+            self.low_latency_cb.setChecked(self.cfg.low_latency)
+            self.low_latency_cb.stateChanged.connect(self._on_setting_changed)
+            self.g_up.add(
+                "Low Latency (XeLL / Reflex)",
+                "Intel XeLL (AMD/Intel) or NVIDIA Reflex pre-tick sleep (LARP_REFLEX). On by default.",
+                self.low_latency_cb,
+            )
+
             # Card 2: Ray Tracing & Quality (writes to settings.ini)
             g_rt = group(gv, "Ray Tracing & Quality")
             self._title_rt_vals = read_title_settings(self.cfg.larp_home)
@@ -1696,6 +1765,16 @@ def run_gui() -> int:
                 sl.slider.valueChanged.connect(self._on_rt_setting_changed)
                 self.rt_sliders[key] = sl
                 g_rt.add(lbl, desc, sl)
+
+            # Card 3: Post-FX & Camera FOV (writes to settings.ini [picture])
+            g_fx = group(gv, "Post-FX & Camera (FOV)")
+            self.picture_sliders: dict[str, SteppedSlider] = {}
+            for key, lbl, desc, choices in TITLE_POSTFX_KEYS + TITLE_FOV_KEYS:
+                cur_val = self._title_rt_vals.get(key, "default")
+                sl = SteppedSlider(choices, cur_val)
+                sl.slider.valueChanged.connect(self._on_picture_setting_changed)
+                self.picture_sliders[key] = sl
+                g_fx.add(lbl, desc, sl)
 
             # Card 3: Memory & Controls
             g_qual = group(gv, "Memory & Controls")
@@ -2013,8 +2092,16 @@ def run_gui() -> int:
             else:
                 self.preset_slider.set_value(pid)
 
+        def _on_picture_setting_changed(self, *_args: object) -> None:
+            if not getattr(self, "_ready_for_autosave", False):
+                return
+            self._save_title_rt_settings()
+
         def _save_title_rt_settings(self) -> dict[str, str]:
             vals = {k: sl.current_data() for k, sl in self.rt_sliders.items()}
+            if hasattr(self, "picture_sliders"):
+                for k, sl in self.picture_sliders.items():
+                    vals[k] = sl.current_data()
             home = self.home_edit.text().strip() if hasattr(self, "home_edit") else self.cfg.larp_home
             write_title_settings(home or self.cfg.larp_home, vals)
             return vals
@@ -2184,6 +2271,7 @@ def run_gui() -> int:
             else:
                 self.cfg.frame_generator = gen_choice
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
+            self.cfg.low_latency = self.low_latency_cb.isChecked()
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.console = str(self.console_cb.currentData() or "series-x")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()

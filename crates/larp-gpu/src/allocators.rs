@@ -195,6 +195,13 @@ thread_local! {
     };
 }
 
+/// Releases any command allocators currently held in this thread's `TAKEN`
+/// slot so they can be reset and returned to `FREE` while a background
+/// recorder thread sleeps.
+pub(crate) fn release_thread_allocators() {
+    let _ = TAKEN.try_with(|taken| taken.borrow_mut().let_go());
+}
+
 /// Opens a list on an allocator of `kind` of this thread's (`with` resets a
 /// list onto it, or makes one on it): the lease it holds, and what `with`
 /// gave.
