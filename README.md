@@ -77,3 +77,4 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4)** at **3440×1440 Ultrawide**, RT O
 - Mythical larp for rdna2/3 and Nvidia fixes
 - larp-amd for amd specific fixes
 - VIctory-xmem for fixes regarding shaders
+- Slaktarn700 for launcher idea and few fixes
