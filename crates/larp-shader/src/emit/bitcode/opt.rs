@@ -639,6 +639,35 @@ impl Module {
         Some((bits, *x as u64 & mask(bits)))
     }
 
+    /// Whether `v` is `dx.op.binary.i32(UMin=40, x, k)` (or commuted).
+    pub(crate) fn is_umin_k(&self, v: V, x: V, k: u64) -> bool {
+        let V::Inst(i) = v else { return false };
+        let Op::Call(_, args) = &self.insts[i as usize].op else {
+            return false;
+        };
+        if args.len() != 3 || self.int_k(args[0]).map(|(_, c)| c) != Some(40) {
+            return false;
+        }
+        (args[1] == x && self.int_k(args[2]).map(|(_, c)| c) == Some(k))
+            || (args[2] == x && self.int_k(args[1]).map(|(_, c)| c) == Some(k))
+    }
+
+    /// If `v` is `Add(a, b)` where one operand satisfies `is_umin_k(_, x, k)`,
+    /// returns the other operand.
+    pub(crate) fn add_with_umin_k(&self, v: V, x: V, k: u64) -> Option<V> {
+        let V::Inst(i) = v else { return None };
+        let Op::Bin(Bin::Add, a, b) = self.insts[i as usize].op else {
+            return None;
+        };
+        if self.is_umin_k(a, x, k) {
+            Some(b)
+        } else if self.is_umin_k(b, x, k) {
+            Some(a)
+        } else {
+            None
+        }
+    }
+
     /// The constant `x` of the integer type `ty`, kept sign-extended as
     /// [`Module::i32`] and [`Module::bool`] keep theirs.
     fn k(&mut self, ty: Ty, bits: u32, x: u64) -> V {
