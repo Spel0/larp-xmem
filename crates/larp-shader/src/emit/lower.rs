@@ -162,6 +162,8 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
 }
 
 const TWO_PI: f32 = std::f32::consts::TAU;
+/// The function's first block, where it starts ([`Shader::entry`] until [`Lower::new`]).
+const FIRST_BLOCK: usize = 0;
 /// `s_sendmsg` id of a mesh or NGG stage's output allocation request.
 const GS_ALLOC_REQ: u16 = 9;
 
@@ -3084,6 +3086,18 @@ impl<'a> Lower<'a> {
             Some((_, false, all)) if !LOCAL_WAVES.get() && MADE.get() => super::made::find(p, x.st, all),
             _ => Default::default(),
         };
+        // A console wave64 program in host waves of 32 may need `wave_base`'s prologue, which
+        // branches: the function's first block stays a jump to the block lowering starts in,
+        // so that the prologue goes between them without moving a block id that lowering
+        // holds ([`Lower::wave_base`]).
+        let mut s = s;
+        if halves.is_some() {
+            debug_assert_eq!(s.entry, FIRST_BLOCK);
+            let entry = s.m.new_block();
+            s.m.terminate(FIRST_BLOCK, Term::Br(entry));
+            s.entry = entry;
+        }
+        let cur = s.entry;
         Lower {
             s,
             x,
@@ -3092,7 +3106,7 @@ impl<'a> Lower<'a> {
             vals: HashMap::new(),
             floats: HashMap::new(),
             block: vec![None; p.blocks.len()],
-            cur: 0,
+            cur,
             bools: HashMap::new(),
             reordered: Reordered::new(&x.st.bools),
             lane_bits: HashMap::new(),
@@ -5710,21 +5724,26 @@ impl<'a> Lower<'a> {
         if let Some(v) = self.wave_base {
             return Some(v);
         }
-        let (entry, i32t) = (self.s.entry, self.s.t.i32);
+        // The prologue branches, so it cannot go in the block lowering emits into: a caller
+        // may hold that block's id (`self.cur`, or a local copy) across this call. For
+        // programs with `halves` [`Lower::new`] leaves the function's first block a jump to
+        // `self.s.entry`; the prologue goes between them, and no block anyone holds moves.
+        let (head, entry, i32t) = (FIRST_BLOCK, self.s.entry, self.s.t.i32);
+        debug_assert_ne!(head, entry, "Lower::new keeps a first block of its own with halves");
         let store_bb = self.s.m.new_block();
         let sync_bb = self.s.m.new_block();
         let atomic_bb = self.s.m.new_block();
         let join_bb = self.s.m.new_block();
-        let (old_body, old_term) = self.s.m.take_entry(join_bb);
+        let _ = self.s.m.reroute(head, join_bb);
 
         let lds = self.s.lds();
         let k = self.s.m.i32(slot);
         let zero = self.s.m.i32(0);
 
         // Guard the LDS counter zeroing store to tid == 0 so all threads do not contend on it.
-        let tid = self.s.op(entry, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
-        let is_tid0 = self.s.m.cmp(entry, pred::EQ, tid, zero);
-        self.s.m.terminate(entry, Term::CondBr(is_tid0, store_bb, sync_bb));
+        let tid = self.s.op(head, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+        let is_tid0 = self.s.m.cmp(head, pred::EQ, tid, zero);
+        self.s.m.terminate(head, Term::CondBr(is_tid0, store_bb, sync_bb));
 
         let ptr = self.s.m.element(store_bb, lds, k);
         self.s.m.store(store_bb, ptr, zero);
@@ -5748,34 +5767,8 @@ impl<'a> Lower<'a> {
         let phi = self.s.m.phi(join_bb, i32t);
         self.s.m.set_phi(phi, vec![(old, atomic_bb), (zero, sync_bb)]);
         let base = self.s.op(join_bb, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[phi]);
-        self.s.m.append_block(join_bb, old_body, old_term);
-
-        self.s.entry = join_bb;
-        if self.cur == entry {
-            self.cur = join_bb;
-        }
-        for b in self.block.iter_mut().flatten() {
-            if *b == entry {
-                *b = join_bb;
-            }
-        }
-        for t in self.tail.iter_mut().flatten() {
-            if *t == entry {
-                *t = join_bb;
-            }
-        }
-        if let Some(span) = &mut self.span
-            && span.head == entry
-        {
-            span.head = join_bb;
-        }
-        for (_, inc) in self.counters.values_mut() {
-            for (_, blk) in inc {
-                if *blk == entry {
-                    *blk = join_bb;
-                }
-            }
-        }
+        // On to the block lowering emits into: `base` dominates all of it.
+        self.s.m.terminate(join_bb, Term::Br(entry));
 
         self.s.flags |= flags::WAVE_OPS;
         self.wave_base = Some(base);
@@ -17358,27 +17351,28 @@ mod wave_base_tests {
         stats
     }
 
+    /// The prologue `wave_base` puts between the function's first block (0) and the block
+    /// lowering emits into (numbered after the prologue's in the bitcode): 0 checks tid == 0 -> store or sync; store zeroes the counter
+    /// -> sync; sync meets the group and branches on lane == 0 -> atomic or join; atomic adds
+    /// 32 -> join; join merges and reads the first lane, then goes on to block 1.
     fn assert_wave_base_prologue(stats: &BitcodeStats) {
-        // Entry block (0) checks tid == 0 -> store_bb (1) else sync_bb (2).
         assert_eq!(stats.flat_tids, vec![0], "{stats:?}");
-        assert_eq!(stats.cond_brs[0], (0, 1, 2), "{stats:?}");
-        // store_bb (1) holds the only LDS zero store and jumps to sync_bb (2).
-        assert_eq!(stats.stores, vec![1], "{stats:?}");
-        assert_eq!(stats.brs[0], (1, 2), "{stats:?}");
-        // sync_bb (2) holds the barrier and branches on lane == 0 -> atomic_bb (3) else join_bb (4).
-        assert_eq!(stats.barriers, vec![2], "{stats:?}");
-        assert_eq!(stats.cond_brs[1], (2, 3, 4), "{stats:?}");
-        // atomic_bb (3) holds the single-lane atomicrmw and jumps to join_bb (4).
-        assert_eq!(stats.atomics, vec![3], "{stats:?}");
-        assert_eq!(stats.brs[1], (3, 4), "{stats:?}");
-        // join_bb (4) merges via phi from atomic_bb (3) and sync_bb (2) before waveReadLaneFirst.
+        let &(_, store, sync) = stats.cond_brs.iter().find(|b| b.0 == 0).expect("block 0 branches on tid");
+        assert_eq!(stats.stores, vec![store], "{stats:?}");
+        assert!(stats.brs.contains(&(store, sync)), "{stats:?}");
+        assert_eq!(stats.barriers, vec![sync], "{stats:?}");
+        let &(_, atomic, join) = stats.cond_brs.iter().find(|b| b.0 == sync).expect("sync branches on lane");
+        assert_eq!(stats.atomics, vec![atomic], "{stats:?}");
+        assert!(stats.brs.contains(&(atomic, join)), "{stats:?}");
+        assert!(stats.phis.iter().any(|(bb, inc)| *bb == join && inc == &[atomic, sync]), "{stats:?}");
+        assert_eq!(stats.wave_read_first, vec![join], "{stats:?}");
+        let prologue = [0, store, sync, atomic, join];
         assert!(
-            stats.phis.iter().any(|(bb, inc)| *bb == 4 && inc == &[3, 2]),
-            "{stats:?}"
+            stats.brs.iter().any(|&(from, to)| from == join && !prologue.contains(&to)),
+            "join goes on to the first lowered block: {stats:?}"
         );
-        assert_eq!(stats.wave_read_first, vec![4], "{stats:?}");
         assert!(
-            !stats.selects.iter().any(|&bb| bb < 4),
+            !stats.selects.iter().any(|bb| prologue.contains(bb)),
             "wave_base must not emit select: {stats:?}"
         );
     }
@@ -17389,13 +17383,13 @@ mod wave_base_tests {
         // 1D thread group (128, 1, 1) reading v0 (ThreadIdInGroup.x) in inputs.
         let dxil_1d = lower_wave64_cs(&swizzle_body, [128, 1, 1], true);
         let stats_1d = inspect_bitcode(&dxil_1d);
-        assert_eq!(stats_1d.blocks, 5, "{stats_1d:?}");
+        assert_eq!(stats_1d.blocks, 6, "{stats_1d:?}");
         assert_wave_base_prologue(&stats_1d);
 
         // 2D thread group (8, 8, 1) with v0, v1 enabled in rsrc2 (bits 12:11 = 1).
         let dxil_2d = lower_wave64_cs_with_rsrc2(&swizzle_body, [8, 8, 1], 5 << 1 | 1 << 11, true);
         let stats_2d = inspect_bitcode(&dxil_2d);
-        assert_eq!(stats_2d.blocks, 5, "{stats_2d:?}");
+        assert_eq!(stats_2d.blocks, 6, "{stats_2d:?}");
         assert_wave_base_prologue(&stats_2d);
     }
 
@@ -17406,12 +17400,8 @@ mod wave_base_tests {
         late_body.extend_from_slice(&vop3(0x365, 0, 193, 128, 128));
         let dxil_late = lower_wave64_cs(&late_body, [128, 1, 1], true);
         let stats_late = inspect_bitcode(&dxil_late);
-        assert_eq!(stats_late.blocks, 8, "{stats_late:?}");
+        assert_eq!(stats_late.blocks, 9, "{stats_late:?}");
         assert_wave_base_prologue(&stats_late);
-        assert!(
-            !stats_late.selects.contains(&4),
-            "join_bb must not keep wave_base select: {stats_late:?}"
-        );
 
         // Case B: block 0 performs a guarded buffer atomic (creating an Op::Phi referencing entry
         // block 0) and exits via scalar branch before block 1 triggers wave_base late.
@@ -17436,6 +17426,20 @@ mod wave_base_tests {
         let dxil_guarded = lower_wave64_cs(&guarded_late_body, [128, 1, 1], true);
         let stats_guarded = inspect_bitcode(&dxil_guarded);
         assert_wave_base_prologue(&stats_guarded);
+    }
+
+    /// The first lane operation lowered in the first lowered block, with no thread-id input
+    /// read before it (the inputs do not start the prologue): `v_mbcnt_lo` / `v_mbcnt_hi`
+    /// hold that block's id while `wave_base` adds the prologue, so their lane arithmetic
+    /// must stay in a block the lane base dominates, which DXIL validation checks where the
+    /// validator is installed.
+    #[test]
+    fn wave32_wave_base_started_by_a_lane_op_in_the_first_block() {
+        let mut body = vop3(0x365, 0, 193, 128, 128).to_vec();
+        body.extend_from_slice(&vop3(0x366, 0, 193, 256, 128));
+        let dxil = lower_wave64_cs(&body, [128, 1, 1], true);
+        let stats = inspect_bitcode(&dxil);
+        assert_wave_base_prologue(&stats);
     }
 
     #[test]

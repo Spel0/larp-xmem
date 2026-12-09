@@ -700,29 +700,20 @@ impl Module {
         self.blocks[block].term
     }
 
-    /// Takes the body instructions and terminator of entry block `0` and
-    /// retargets any phi incoming references from `0` to `to`.
-    pub(crate) fn take_entry(&mut self, to: usize) -> (Vec<u32>, Option<Term>) {
-        debug_assert!(self.blocks[0].phis.is_empty());
-        let body = std::mem::take(&mut self.blocks[0].body);
-        let term = self.blocks[0].term.take();
+    /// Takes `block`'s terminator, so that it can end otherwise, and makes
+    /// every phi that came from `block` come from `to` (the block that now
+    /// leads where `block` led).
+    pub(crate) fn reroute(&mut self, block: usize, to: usize) -> Option<Term> {
         for inst in &mut self.insts {
             if let Op::Phi(inc) = &mut inst.op {
                 for (_, blk) in inc {
-                    if *blk == 0 {
+                    if *blk == block {
                         *blk = to;
                     }
                 }
             }
         }
-        (body, term)
-    }
-
-    /// Appends `body` instructions and sets `term` on `block`.
-    pub(crate) fn append_block(&mut self, block: usize, body: Vec<u32>, term: Option<Term>) {
-        debug_assert!(self.blocks[block].term.is_none());
-        self.blocks[block].body.extend(body);
-        self.blocks[block].term = term;
+        self.blocks[block].term.take()
     }
 
     pub fn md_str(&mut self, s: &str) -> Md {
