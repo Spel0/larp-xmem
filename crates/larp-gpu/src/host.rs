@@ -9244,6 +9244,44 @@ impl Host {
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
                 let mut barriers = Vec::new();
+                // Pre-batch initial COPY_DEST / COPY_SOURCE transitions into a
+                // single ResourceBarrier call so vkd3d-proton emits 1 pipeline
+                // barrier instead of one per streamed mip texture. Stop pre-batching
+                // if a texture changes role within the batch (handled inline below).
+                for op in &ops {
+                    if pace && already_us + start.elapsed().as_micros() as u64 >= budget_us {
+                        break;
+                    }
+                    match op {
+                        Op::Upload { into, .. } => {
+                            let key = std::sync::Arc::as_ptr(into) as usize;
+                            if seen_idx.contains_key(&key) {
+                                break;
+                            }
+                            if let Some(i) = find(&mut seen, &mut seen_idx, into) {
+                                move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                            }
+                        }
+                        Op::Copy { from, into, .. } => {
+                            let fk = std::sync::Arc::as_ptr(from) as usize;
+                            let ik = std::sync::Arc::as_ptr(into) as usize;
+                            if fk == ik || seen_idx.contains_key(&fk) || seen_idx.contains_key(&ik) {
+                                break;
+                            }
+                            if let (Some(f), Some(i)) = (
+                                find(&mut seen, &mut seen_idx, from),
+                                find(&mut seen, &mut seen_idx, into),
+                            ) {
+                                move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
+                                move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                            }
+                        }
+                        Op::Shows { .. } => {}
+                    }
+                }
+                if !barriers.is_empty() {
+                    list.ResourceBarrier(&std::mem::take(&mut barriers));
+                }
                 for (idx, op) in ops.iter().enumerate() {
                     if pace && idx > 0 && already_us + start.elapsed().as_micros() as u64 >= budget_us {
                         cut = idx;
