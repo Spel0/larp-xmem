@@ -106,16 +106,16 @@ HUD_PLACEMENTS = [
 HUD_SCALES = ["50%", "75%", "100%", "125%", "150%"]
 
 QUALITY_CHOICES = [
-    ("Console Default", "default"),
     ("Low", "low"),
     ("Medium", "medium"),
+    ("Console Default", "default"),
     ("High", "high"),
     ("Ultra", "ultra"),
 ]
 RT_SWITCH_CHOICES = [
+    ("Off", "off"),
     ("Console Default", "default"),
     ("On", "on"),
-    ("Off", "off"),
 ]
 TITLE_RT_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
     ("rt_directional_shadows", "RT Sun Shadows", "Ray-traced sun shadow quality.", QUALITY_CHOICES),
@@ -129,9 +129,18 @@ TITLE_RT_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
 ]
 GRAPHICS_PRESETS: list[tuple[str, str, dict[str, str]]] = [
     (
-        "Console Default",
-        "default",
-        {k: "default" for k, _, _, _ in TITLE_RT_KEYS},
+        "High FPS (Light RT)",
+        "high_fps",
+        {
+            "rt_directional_shadows": "low",
+            "rt_local_shadows": "low",
+            "rt_dynamic_shadows": "off",
+            "rt_lod_light_shadows": "off",
+            "bvh_quality": "low",
+            "reflection_quality": "low",
+            "volumetrics_quality": "low",
+            "local_shadow_quality": "low",
+        },
     ),
     (
         "Balanced (+FPS)",
@@ -148,18 +157,9 @@ GRAPHICS_PRESETS: list[tuple[str, str, dict[str, str]]] = [
         },
     ),
     (
-        "High FPS (Light RT)",
-        "high_fps",
-        {
-            "rt_directional_shadows": "low",
-            "rt_local_shadows": "low",
-            "rt_dynamic_shadows": "off",
-            "rt_lod_light_shadows": "off",
-            "bvh_quality": "low",
-            "reflection_quality": "low",
-            "volumetrics_quality": "low",
-            "local_shadow_quality": "low",
-        },
+        "Console Default",
+        "default",
+        {k: "default" for k, _, _, _ in TITLE_RT_KEYS},
     ),
 ]
 
@@ -237,6 +237,11 @@ QDialog QPushButton, QMessageBox QPushButton { background: #302835; color: #f5ee
 QDialog QPushButton:hover, QMessageBox QPushButton:hover { background: #493246; border-color: #ff68b2; }
 QProgressBar { background: #302835; border: 1px solid #665465; border-radius: 4px; max-height: 10px; min-height: 10px; }
 QProgressBar::chunk { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ff5c8a, stop:1 #ffa14d); border-radius: 3px; }
+QSlider::groove:horizontal { background: #302835; border: 1px solid #665465; height: 6px; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #ff5c8a, stop:1 #ffa14d); border-radius: 3px; }
+QSlider::handle:horizontal { background: #f5eef4; border: 2px solid #ff5c8a; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; }
+QSlider::handle:horizontal:hover { background: #ffffff; border-color: #ffa14d; }
+QLabel#sliderBadge { color: #ffbcd2; font-weight: 600; min-width: 132px; }
 QLabel#wordmark { font-size: 20pt; font-weight: 800; font-style: italic; letter-spacing: 2px; color: #ff68b2; }
 QLabel#wordmarksub { font-size: 8pt; font-weight: 600; letter-spacing: 3px; color: rgba(212,218,241,0.58); }
 QPushButton#nav { background: transparent; border: none; border-bottom: 2px solid transparent; padding: 8px 2px;
@@ -832,7 +837,7 @@ def run_selftest() -> int:
         ini_p.parent.mkdir(parents=True, exist_ok=True)
         ini_p.write_text("; comment\r\n[untested]\r\nbvh_quality = default\r\nrt_dynamic_shadows = default\r\n", encoding="utf-8")
         assert match_graphics_preset(read_title_settings(td)) == "default"
-        high_fps = dict(GRAPHICS_PRESETS[2][2])
+        high_fps = dict(GRAPHICS_PRESETS[0][2])
         write_title_settings(td, high_fps)
         reloaded = read_title_settings(td)
         assert match_graphics_preset(reloaded) == "high_fps"
@@ -883,6 +888,7 @@ def run_gui() -> int:
         QMessageBox,
         QPlainTextEdit,
         QProgressBar,
+        QSlider,
         QPushButton,
         QScrollArea,
         QStackedWidget,
@@ -1261,6 +1267,52 @@ def run_gui() -> int:
         area.setWidget(inner)
         return area, v
 
+    class SteppedSlider(QWidget):
+        """Horizontal stepped slider with tick marks and a live tier-name label."""
+
+        def __init__(self, choices: list[tuple[str, str]], initial: str) -> None:
+            super().__init__()
+            self._choices = list(choices)
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(10)
+            self.slider = QSlider(Qt.Horizontal)
+            self.slider.setMinimum(0)
+            self.slider.setMaximum(max(0, len(self._choices) - 1))
+            self.slider.setSingleStep(1)
+            self.slider.setPageStep(1)
+            self.slider.setTickInterval(1)
+            self.slider.setTickPosition(QSlider.TicksBelow)
+            self.slider.setFixedWidth(180)
+            self.slider.setCursor(Qt.PointingHandCursor)
+            self.badge = QLabel()
+            self.badge.setObjectName("sliderBadge")
+            self.badge.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            lay.addWidget(self.slider)
+            lay.addWidget(self.badge)
+            self.slider.valueChanged.connect(self._refresh_badge)
+            self.set_value(initial)
+
+        def _refresh_badge(self, idx: int) -> None:
+            if 0 <= idx < len(self._choices):
+                self.badge.setText(self._choices[idx][0])
+
+        def set_custom_label(self, text: str) -> None:
+            self.badge.setText(text)
+
+        def current_data(self) -> str:
+            idx = self.slider.value()
+            if 0 <= idx < len(self._choices):
+                return self._choices[idx][1]
+            return "default"
+
+        def set_value(self, val: str) -> None:
+            idx = next((i for i, (_, v) in enumerate(self._choices) if v == val), 0)
+            self.slider.blockSignals(True)
+            self.slider.setValue(idx)
+            self.slider.blockSignals(False)
+            self._refresh_badge(idx)
+
     def group(v: QVBoxLayout, name: str) -> Rows:
         v.addSpacing(8)
         v.addWidget(label(name.upper(), "group"))
@@ -1626,33 +1678,24 @@ def run_gui() -> int:
             # Card 2: Ray Tracing & Quality (writes to settings.ini)
             g_rt = group(gv, "Ray Tracing & Quality")
             self._title_rt_vals = read_title_settings(self.cfg.larp_home)
-            self.preset_cb = ComboBox()
-            for lbl, pid, _ in GRAPHICS_PRESETS:
-                self.preset_cb.addItem(lbl, pid)
-            self.preset_cb.addItem("Custom", "custom")
+            preset_choices = [(lbl, pid) for lbl, pid, _ in GRAPHICS_PRESETS]
             cur_preset = match_graphics_preset(self._title_rt_vals)
-            pr_idx = next(
-                (i for i in range(self.preset_cb.count()) if self.preset_cb.itemData(i) == cur_preset),
-                0,
-            )
-            self.preset_cb.setCurrentIndex(pr_idx)
-            self.preset_cb.currentIndexChanged.connect(self._on_preset_changed)
+            self.preset_slider = SteppedSlider(preset_choices, cur_preset if cur_preset != "custom" else "balanced")
+            if cur_preset == "custom":
+                self.preset_slider.set_custom_label("Custom")
+            self.preset_slider.slider.valueChanged.connect(self._on_preset_changed)
             g_rt.add(
                 "Performance Preset",
-                "Console Default = stock Series X / S values. Lower presets trim RT shadows, BVH, reflections & volumetrics for higher base FPS.",
-                self.preset_cb,
+                "Left = highest FPS (Light RT), Right = Console Default (stock Series X / S). Saved to settings.ini.",
+                self.preset_slider,
             )
-            self.rt_cbs: dict[str, ComboBox] = {}
+            self.rt_sliders: dict[str, SteppedSlider] = {}
             for key, lbl, desc, choices in TITLE_RT_KEYS:
-                cb = ComboBox()
-                for c_lbl, c_val in choices:
-                    cb.addItem(c_lbl, c_val)
                 cur_val = self._title_rt_vals.get(key, "default")
-                c_idx = next((i for i in range(cb.count()) if cb.itemData(i) == cur_val), 0)
-                cb.setCurrentIndex(c_idx)
-                cb.currentIndexChanged.connect(self._on_rt_setting_changed)
-                self.rt_cbs[key] = cb
-                g_rt.add(lbl, desc, cb)
+                sl = SteppedSlider(choices, cur_val)
+                sl.slider.valueChanged.connect(self._on_rt_setting_changed)
+                self.rt_sliders[key] = sl
+                g_rt.add(lbl, desc, sl)
 
             # Card 3: Memory & Controls
             g_qual = group(gv, "Memory & Controls")
@@ -1952,16 +1995,12 @@ def run_gui() -> int:
         def _on_preset_changed(self, *_args: object) -> None:
             if not getattr(self, "_ready_for_autosave", False):
                 return
-            pid = str(self.preset_cb.currentData() or "custom")
+            pid = self.preset_slider.current_data()
             preset_map = next((vals for _, p, vals in GRAPHICS_PRESETS if p == pid), None)
             if preset_map is None:
                 return
-            for key, cb in self.rt_cbs.items():
-                target = preset_map.get(key, "default")
-                cb.blockSignals(True)
-                idx = next((i for i in range(cb.count()) if cb.itemData(i) == target), 0)
-                cb.setCurrentIndex(idx)
-                cb.blockSignals(False)
+            for key, sl in self.rt_sliders.items():
+                sl.set_value(preset_map.get(key, "default"))
             self._save_title_rt_settings()
 
         def _on_rt_setting_changed(self, *_args: object) -> None:
@@ -1969,13 +2008,13 @@ def run_gui() -> int:
                 return
             vals = self._save_title_rt_settings()
             pid = match_graphics_preset(vals)
-            self.preset_cb.blockSignals(True)
-            idx = next((i for i in range(self.preset_cb.count()) if self.preset_cb.itemData(i) == pid), 0)
-            self.preset_cb.setCurrentIndex(idx)
-            self.preset_cb.blockSignals(False)
+            if pid == "custom":
+                self.preset_slider.set_custom_label("Custom")
+            else:
+                self.preset_slider.set_value(pid)
 
         def _save_title_rt_settings(self) -> dict[str, str]:
-            vals = {k: str(cb.currentData() or "default") for k, cb in self.rt_cbs.items()}
+            vals = {k: sl.current_data() for k, sl in self.rt_sliders.items()}
             home = self.home_edit.text().strip() if hasattr(self, "home_edit") else self.cfg.larp_home
             write_title_settings(home or self.cfg.larp_home, vals)
             return vals
