@@ -438,7 +438,7 @@ pub(crate) struct State {
     host_roots: [usize; 2],
     /// The root arguments the host list has under those root signatures.
     sent: Sent,
-    host_heaps: [usize; 2],
+    host_heaps: Option<[usize; 2]>,
     /// The host list ([`HostList::id`]) and the view heap's table (its GPU
     /// address) that [`State::heap_buffers`] and [`State::view_shifts`] last
     /// asked the list about: a bind of the same takes no lock of the list's.
@@ -2570,7 +2570,7 @@ impl State {
         views.reuse();
         *host_pipeline = 0;
         *host_roots = [0; 2];
-        *host_heaps = [0; 2];
+        *host_heaps = None;
         *heap_tables = [(0, [0; 2], 0); 2];
         dynamic.reuse();
         held.reuse();
@@ -3090,7 +3090,7 @@ impl State {
     fn set_again(&mut self, list: &HostList) {
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
-        self.host_heaps = [0; 2];
+        self.host_heaps = None;
         self.input_vertex = None;
         self.input_index = None;
         if self.targets_set {
@@ -3483,13 +3483,17 @@ impl State {
         self.watch_picks(p, compute);
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
-        if self.host_heaps != self.heaps {
+        if self.host_heaps != Some(self.heaps) {
             let mut heaps: [Option<ID3D12DescriptorHeap>; 2] = [None, None];
             let mut n = 0usize;
+            let mut has_sampler_heap = false;
             for &h in &self.heaps {
                 if h != 0
                     && let Some(host_heap) = crate::descriptor::heap(h as This).host()
                 {
+                    if host_heap.samplers() {
+                        has_sampler_heap = true;
+                    }
                     list.keep(&host_heap.heap);
                     if n < heaps.len() {
                         heaps[n] = Some(host_heap.heap.clone());
@@ -3497,9 +3501,19 @@ impl State {
                     }
                 }
             }
+            // Static samplers are read from the bound sampler heap's lists
+            // (`Stage::sampler_table`): ours where the title binds none.
+            if !has_sampler_heap
+                && n < heaps.len()
+                && let Some(lists) = crate::descriptor::host::lists_heap()
+            {
+                list.keep(&lists.heap);
+                heaps[n] = Some(lists.heap.clone());
+                n += 1;
+            }
             // SAFETY: an open list and shader-visible heaps.
             unsafe { l.SetDescriptorHeaps(&heaps[..n]) };
-            self.host_heaps = self.heaps;
+            self.host_heaps = Some(self.heaps);
             self.host_roots = [0; 2];
         }
         let root = p.root.as_raw() as usize;
@@ -3722,6 +3736,22 @@ impl State {
                     // SAFETY: an open list; the address is in live memory.
                     unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                 }
+            }
+            // Its static samplers: their list in the bound sampler heap.
+            if let Some((param, at)) = stage.sampler_table {
+                let heap = self
+                    .heaps
+                    .iter()
+                    .filter(|&&h| h != 0)
+                    .filter_map(|&h| crate::descriptor::heap(h as This).host())
+                    .find(|h| h.samplers())
+                    .or_else(crate::descriptor::host::lists_heap);
+                let Some(gpu) = heap.and_then(|h| h.sampler_list_gpu(at)) else {
+                    once!(at, "draw: dropped, the bound sampler heap has no room for static sampler lists");
+                    return false;
+                };
+                // SAFETY: an open list; a handle in the bound sampler heap.
+                unsafe { self.sent.set(list, compute, param, Arg::Table, gpu) };
             }
             for &(slot, param) in &stage.root_uavs {
                 if crate::rt::is_positions_slot(slot) {
