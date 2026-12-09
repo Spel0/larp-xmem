@@ -105,6 +105,126 @@ HUD_PLACEMENTS = [
 ]
 HUD_SCALES = ["50%", "75%", "100%", "125%", "150%"]
 
+QUALITY_CHOICES = [
+    ("Console Default", "default"),
+    ("Low", "low"),
+    ("Medium", "medium"),
+    ("High", "high"),
+    ("Ultra", "ultra"),
+]
+RT_SWITCH_CHOICES = [
+    ("Console Default", "default"),
+    ("On", "on"),
+    ("Off", "off"),
+]
+TITLE_RT_KEYS: list[tuple[str, str, str, list[tuple[str, str]]]] = [
+    ("rt_directional_shadows", "RT Sun Shadows", "Ray-traced sun shadow quality.", QUALITY_CHOICES),
+    ("rt_local_shadows", "RT Local Shadows", "Ray-traced local light shadow quality.", QUALITY_CHOICES),
+    ("rt_dynamic_shadows", "RT Moving Shadows", "Ray-traced shadows for moving vehicles & characters.", RT_SWITCH_CHOICES),
+    ("rt_lod_light_shadows", "RT Distant Lights", "Ray-traced shadows from distant lights.", RT_SWITCH_CHOICES),
+    ("bvh_quality", "RT Structure Quality (BVH)", "Ray-tracing BVH detail (lowering saves GPU & RT build time).", QUALITY_CHOICES),
+    ("reflection_quality", "Reflections", "Reflection quality.", QUALITY_CHOICES),
+    ("volumetrics_quality", "Volumetrics / Fog", "Volumetric fog and light-shaft quality.", QUALITY_CHOICES),
+    ("local_shadow_quality", "Local Shadows", "Rasterized local light shadow quality.", QUALITY_CHOICES),
+]
+GRAPHICS_PRESETS: list[tuple[str, str, dict[str, str]]] = [
+    (
+        "Console Default",
+        "default",
+        {k: "default" for k, _, _, _ in TITLE_RT_KEYS},
+    ),
+    (
+        "Balanced (+FPS)",
+        "balanced",
+        {
+            "rt_directional_shadows": "medium",
+            "rt_local_shadows": "low",
+            "rt_dynamic_shadows": "off",
+            "rt_lod_light_shadows": "off",
+            "bvh_quality": "medium",
+            "reflection_quality": "medium",
+            "volumetrics_quality": "low",
+            "local_shadow_quality": "medium",
+        },
+    ),
+    (
+        "High FPS (Light RT)",
+        "high_fps",
+        {
+            "rt_directional_shadows": "low",
+            "rt_local_shadows": "low",
+            "rt_dynamic_shadows": "off",
+            "rt_lod_light_shadows": "off",
+            "bvh_quality": "low",
+            "reflection_quality": "low",
+            "volumetrics_quality": "low",
+            "local_shadow_quality": "low",
+        },
+    ),
+]
+
+
+def title_settings_ini_path(larp_home: str) -> Path:
+    return Path(larp_home).expanduser() / "data" / "7952987A" / "settings.ini"
+
+
+def read_title_settings(larp_home: str) -> dict[str, str]:
+    out = {k: "default" for k, _, _, _ in TITLE_RT_KEYS}
+    path = title_settings_ini_path(larp_home)
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith(";") or s.startswith("#") or s.startswith("[") or "=" not in s:
+            continue
+        key, val = s.split("=", 1)
+        key = key.strip()
+        if key in out:
+            out[key] = val.strip().lower() or "default"
+    return out
+
+
+def write_title_settings(larp_home: str, values: dict[str, str]) -> None:
+    path = title_settings_ini_path(larp_home)
+    if not path.is_file():
+        if all(v == "default" for v in values.values()):
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["[untested]"]
+        for k, _, _, _ in TITLE_RT_KEYS:
+            lines.append(f"{k} = {values.get(k, 'default')}")
+        path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+        return
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    eol = "\r\n" if "\r\n" in raw else "\n"
+    lines = raw.splitlines()
+    seen: set[str] = set()
+    out_lines: list[str] = []
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith(";") and not s.startswith("#") and not s.startswith("[") and "=" in s:
+            key = s.split("=", 1)[0].strip()
+            if key in values:
+                out_lines.append(f"{key} = {values[key]}")
+                seen.add(key)
+                continue
+        out_lines.append(line)
+    missing = [k for k in values if k not in seen and values[k] != "default"]
+    if missing:
+        if not any(l.strip().lower() == "[untested]" for l in out_lines):
+            out_lines.append("")
+            out_lines.append("[untested]")
+        for k in missing:
+            out_lines.append(f"{k} = {values[k]}")
+    path.write_text(eol.join(out_lines) + eol, encoding="utf-8")
+
+
+def match_graphics_preset(values: dict[str, str]) -> str:
+    for _, pid, preset_vals in GRAPHICS_PRESETS:
+        if all(values.get(k, "default") == v for k, v in preset_vals.items()):
+            return pid
+    return "custom"
+
 ACCENT = "#ff5c8a"
 ACCENT2 = "#ffa14d"
 
@@ -707,6 +827,16 @@ def run_selftest() -> int:
         foreign.reset_to_xmem_defaults()
         foreign.save(fp)
         assert detect_non_default_settings(LauncherConfig.load(fp), fp) == []
+        # Title settings.ini preset round-trip preserves comments & updates keys
+        ini_p = title_settings_ini_path(td)
+        ini_p.parent.mkdir(parents=True, exist_ok=True)
+        ini_p.write_text("; comment\r\n[untested]\r\nbvh_quality = default\r\nrt_dynamic_shadows = default\r\n", encoding="utf-8")
+        assert match_graphics_preset(read_title_settings(td)) == "default"
+        high_fps = dict(GRAPHICS_PRESETS[2][2])
+        write_title_settings(td, high_fps)
+        reloaded = read_title_settings(td)
+        assert match_graphics_preset(reloaded) == "high_fps"
+        assert "; comment" in ini_p.read_text(encoding="utf-8")
     import steam_shortcut
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
@@ -1218,7 +1348,7 @@ def run_gui() -> int:
             self.nav_group = QButtonGroup(self)
             self.nav_group.setExclusive(True)
             self.stack = QStackedWidget()
-            for idx, name in enumerate(["PLAY", "GRAPHICS", "SYSTEM"]):
+            for idx, name in enumerate(["PLAY", "DISPLAY", "GRAPHICS", "SYSTEM"]):
                 btn = QPushButton(name)
                 btn.setObjectName("nav")
                 btn.setCheckable(True)
@@ -1282,8 +1412,8 @@ def run_gui() -> int:
             hv.addWidget(self.progress)
             self.stack.addWidget(hero)
 
-            # Page 1: Graphics
-            gfx_area, gv = make_page("Graphics", "Display, ultrawide HUD, upscaling, frame generation, and quality.")
+            # Page 1: Display
+            disp_area, dv = make_page("Display", "Monitor, resolution, HDR, frame-rate cap, and ultrawide HUD.")
             self.gpu_arch = detect_gpu_arch()
             self._fsr4_options = fsr4_model_options(self.gpu_arch)
 
@@ -1296,7 +1426,7 @@ def run_gui() -> int:
                 self.cfg.frame_rate = str(mon_hz)
 
             # Card 1: Display
-            g_disp = group(gv, "Display")
+            g_disp = group(dv, "Display")
             self.mon_cb = ComboBox()
             self.mon_cb.addItem("Auto (Primary)", "")
             primary_screen = QApplication.primaryScreen()
@@ -1394,9 +1524,14 @@ def run_gui() -> int:
             self.hud_scale_cb.setCurrentText(self.cfg.hud_scale if self.cfg.hud_scale in HUD_SCALES else "100%")
             self.hud_scale_cb.currentTextChanged.connect(self._on_setting_changed)
             g_uw.add("HUD Scale", "Scale HUD size on ultrawide displays.", self.hud_scale_cb)
-            gv.addWidget(self.uw_section)
+            dv.addWidget(self.uw_section)
+            dv.addStretch(1)
+            self.stack.addWidget(disp_area)
 
-            # Card 3: Upscaling & Frame Generation
+            # Page 2: Graphics
+            gfx_area, gv = make_page("Graphics", "Upscaling, frame generation, ray tracing & quality presets, and memory.")
+
+            # Card 1: Upscaling & Frame Generation
             self.g_up = group(gv, "Upscaling & Frame Generation")
             self._up_options = upscaler_options(self.gpu_arch)
             self.up_cb = ComboBox()
@@ -1488,8 +1623,39 @@ def run_gui() -> int:
             self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fsr_fg_ver_row = self.g_up.add("FSR FG Version", "Pin FSR frame generation version (3.1 or 4.0).", self.fsr_fg_ver_cb)
 
-            # Card 4: Quality & Controls
-            g_qual = group(gv, "Quality & Controls")
+            # Card 2: Ray Tracing & Quality (writes to settings.ini)
+            g_rt = group(gv, "Ray Tracing & Quality")
+            self._title_rt_vals = read_title_settings(self.cfg.larp_home)
+            self.preset_cb = ComboBox()
+            for lbl, pid, _ in GRAPHICS_PRESETS:
+                self.preset_cb.addItem(lbl, pid)
+            self.preset_cb.addItem("Custom", "custom")
+            cur_preset = match_graphics_preset(self._title_rt_vals)
+            pr_idx = next(
+                (i for i in range(self.preset_cb.count()) if self.preset_cb.itemData(i) == cur_preset),
+                0,
+            )
+            self.preset_cb.setCurrentIndex(pr_idx)
+            self.preset_cb.currentIndexChanged.connect(self._on_preset_changed)
+            g_rt.add(
+                "Performance Preset",
+                "Console Default = stock Series X / S values. Lower presets trim RT shadows, BVH, reflections & volumetrics for higher base FPS.",
+                self.preset_cb,
+            )
+            self.rt_cbs: dict[str, ComboBox] = {}
+            for key, lbl, desc, choices in TITLE_RT_KEYS:
+                cb = ComboBox()
+                for c_lbl, c_val in choices:
+                    cb.addItem(c_lbl, c_val)
+                cur_val = self._title_rt_vals.get(key, "default")
+                c_idx = next((i for i in range(cb.count()) if cb.itemData(i) == cur_val), 0)
+                cb.setCurrentIndex(c_idx)
+                cb.currentIndexChanged.connect(self._on_rt_setting_changed)
+                self.rt_cbs[key] = cb
+                g_rt.add(lbl, desc, cb)
+
+            # Card 3: Memory & Controls
+            g_qual = group(gv, "Memory & Controls")
             self.console_cb = ComboBox()
             for lbl, val in CONSOLE_PROFILES:
                 self.console_cb.addItem(lbl, val)
@@ -1783,6 +1949,37 @@ def run_gui() -> int:
                     bool(self.gamescope_cb is not None and self.gamescope_cb.isChecked()),
                 )
 
+        def _on_preset_changed(self, *_args: object) -> None:
+            if not getattr(self, "_ready_for_autosave", False):
+                return
+            pid = str(self.preset_cb.currentData() or "custom")
+            preset_map = next((vals for _, p, vals in GRAPHICS_PRESETS if p == pid), None)
+            if preset_map is None:
+                return
+            for key, cb in self.rt_cbs.items():
+                target = preset_map.get(key, "default")
+                cb.blockSignals(True)
+                idx = next((i for i in range(cb.count()) if cb.itemData(i) == target), 0)
+                cb.setCurrentIndex(idx)
+                cb.blockSignals(False)
+            self._save_title_rt_settings()
+
+        def _on_rt_setting_changed(self, *_args: object) -> None:
+            if not getattr(self, "_ready_for_autosave", False):
+                return
+            vals = self._save_title_rt_settings()
+            pid = match_graphics_preset(vals)
+            self.preset_cb.blockSignals(True)
+            idx = next((i for i in range(self.preset_cb.count()) if self.preset_cb.itemData(i) == pid), 0)
+            self.preset_cb.setCurrentIndex(idx)
+            self.preset_cb.blockSignals(False)
+
+        def _save_title_rt_settings(self) -> dict[str, str]:
+            vals = {k: str(cb.currentData() or "default") for k, cb in self.rt_cbs.items()}
+            home = self.home_edit.text().strip() if hasattr(self, "home_edit") else self.cfg.larp_home
+            write_title_settings(home or self.cfg.larp_home, vals)
+            return vals
+
         def _on_setting_changed(self, *_args: object) -> None:
             self._sync_contextual_visibility()
             if not getattr(self, "_ready_for_autosave", False):
@@ -2031,10 +2228,10 @@ def run_gui() -> int:
         def _run_setup(self) -> None:
             self._launch_after_setup = False
             # Switch to System so any setup messages or action steps are visible live.
-            btn = self.nav_group.button(2)
+            btn = self.nav_group.button(3)
             if btn:
                 btn.setChecked(True)
-            self._switch_page(2)
+            self._switch_page(3)
             self.progress.setVisible(True)
             self._start_script(LAUNCH_ROOT / "linux/setup.sh", [], "Setting up…")
 
@@ -2060,10 +2257,10 @@ def run_gui() -> int:
                     self._sync_setup_state()
                     self._launch_game()
                     return
-                btn = self.nav_group.button(2)
+                btn = self.nav_group.button(3)
                 if btn:
                     btn.setChecked(True)
-                self._switch_page(2)
+                self._switch_page(3)
             if code != 0:
                 self.log_view.appendPlainText(
                     "Tip: check the error above. If setup failed, try Repair Setup on the System tab."
