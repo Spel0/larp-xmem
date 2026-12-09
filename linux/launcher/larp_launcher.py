@@ -475,7 +475,10 @@ class LauncherConfig:
             env.pop("LARP_MIP_BIAS", None)
             env.pop("LARP_SHARPENING", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
-        env["LARP_FRAME_GENERATOR"] = self.frame_generator
+        if self.frame_gen != "off":
+            env["LARP_FRAME_GENERATOR"] = self.frame_generator
+        else:
+            env.pop("LARP_FRAME_GENERATOR", None)
         if self.fsr_fg_version and self.fsr_fg_version != "default":
             env["LARP_FSR_FG_VERSION"] = self.fsr_fg_version
         else:
@@ -1403,6 +1406,13 @@ def run_gui() -> int:
                 self.sharp_cb,
             )
 
+            self.fg_cb = ComboBox()
+            self._fg_modes = fg_mode_options(self.gpu_arch, self.cfg.frame_generator or "auto")
+            self.fg_cb.addItems(self._fg_modes)
+            self.fg_cb.setCurrentText(self.cfg.frame_gen if self.cfg.frame_gen in self._fg_modes else self._fg_modes[0])
+            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
+            self.g_up.add("Frame Generation", "Interpolated frames multiplier.", self.fg_cb)
+
             self._fg_gen_options = fg_generator_options(self.gpu_arch)
             self.fg_gen_cb = ComboBox()
             for lbl, val in self._fg_gen_options:
@@ -1412,13 +1422,6 @@ def run_gui() -> int:
             self.fg_gen_cb.setCurrentIndex(gen_idx)
             self.fg_gen_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fg_gen_row = self.g_up.add("Frame Generator", "Backend used for frame generation.", self.fg_gen_cb)
-
-            self.fg_cb = ComboBox()
-            self._fg_modes = fg_mode_options(self.gpu_arch, self.cfg.frame_generator or "auto")
-            self.fg_cb.addItems(self._fg_modes)
-            self.fg_cb.setCurrentText(self.cfg.frame_gen if self.cfg.frame_gen in self._fg_modes else self._fg_modes[0])
-            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
-            self.g_up.add("Frame Generation", "Interpolated frames multiplier.", self.fg_cb)
 
             self.fsr_fg_ver_cb = ComboBox()
             for lbl, val in FSR_FG_VERSIONS:
@@ -1697,7 +1700,7 @@ def run_gui() -> int:
             self.g_up.set_row_visible(self.fsr4_model_row, upscaler == "fsr" and bool(self._fsr4_options))
             self.g_up.set_row_visible(self.mip_bias_row, upscaler != "off")
             self.g_up.set_row_visible(self.sharp_row, upscaler != "off")
-            self.g_up.set_row_visible(self.fg_gen_row, True)
+            self.g_up.set_row_visible(self.fg_gen_row, fg_on)
             self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
 
         def _on_setting_changed(self, *_args: object) -> None:
