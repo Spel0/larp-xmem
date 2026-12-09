@@ -7,7 +7,7 @@ Linux + AMD RDNA 2–4 performance fork of `larpcity/larp`, combining upstream `
 ## Quick Start (Linux)
 
 ### Option A: AppImage (No repo clone needed)
-1. Download `LarpXmem-x86_64.AppImage` from [Releases](https://github.com/DekompileDisDih/larp-xmem/releases).
+1. Download [`LarpXmem-x86_64.AppImage`](https://pub-e53b1afebf6c46948f7435d80969812f.r2.dev/releases/2.0.0/LarpXmem-x86_64.AppImage) ([SHA-256](https://pub-e53b1afebf6c46948f7435d80969812f.r2.dev/releases/2.0.0/LarpXmem-x86_64.AppImage.sha256)) — hosted on Cloudflare R2 (`freaky-larp`); source mirrored on Radicle (`rad://zfCC16ULoXf9UTDB7QqQah7fx6pu`).
 2. `chmod +x LarpXmem-x86_64.AppImage && ./LarpXmem-x86_64.AppImage`
    The AppImage includes `umu-run` and `cabextract`; a separate installation of those tools is not required. Proton and the Steam Linux Runtime are still needed; umu can download its runtime on first use.
    The launcher is packaged against glibc 2.35 and uses the host's CA certificates for HTTPS. Explicit `SSL_CERT_FILE` or `SSL_CERT_DIR` settings are respected.
@@ -80,3 +80,4 @@ Measured on **AMD RX 9060 XT (16 GB, RDNA 4)** at **3440×1440 Ultrawide**, RT O
 - larp-amd for amd specific fixes
 - VIctory-xmem for fixes regarding shaders
 - Slaktarn700 for launcher idea and few fixes
+- lekrsu for the launcher UI redesign
