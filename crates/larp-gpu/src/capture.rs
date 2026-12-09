@@ -22,6 +22,35 @@ pub(crate) fn folder() -> Option<&'static PathBuf> {
 /// The frame asked for on demand ([`listed`]), `u64::MAX` for none.
 static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
+/// Set by [`screenshot_key`] (F12) to save the next presented frame at full native resolution.
+static SCREENSHOT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Queues a full-resolution PNG screenshot of the next presented frame (F12).
+pub fn screenshot_key() {
+    SCREENSHOT.store(true, std::sync::atomic::Ordering::Release);
+    tracing::info!("screenshot: queued for next presented frame");
+}
+
+/// Whether a full-resolution screenshot is queued for the current present.
+pub(crate) fn screenshot_pending() -> bool {
+    SCREENSHOT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Consumes a pending screenshot request.
+pub(crate) fn take_screenshot() -> bool {
+    SCREENSHOT.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+fn screenshot_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("LARP_SCREENSHOT_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(data) = std::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(data).join("screenshots");
+    }
+    PathBuf::from("screenshots")
+}
+
 /// Whether `frame` is one asked for on demand: the frame of [`NOW`] and,
 /// with `LARP_CAPTURE_FRAMES=<n>`, the `n - 1` after it. For an event
 /// no key press can be timed to (the first frames after a screen closes):
@@ -407,6 +436,92 @@ fn read_back_of(
         };
         list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
         Some((buffer, footprint))
+    }
+}
+
+/// Saves a full-resolution PNG screenshot read back by [`read_back`] into
+/// `$LARP_SCREENSHOT_DIR` (or `$LARP_DATA_DIR/screenshots`).
+pub(crate) fn save_full_res_screenshot(
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
+    let f = footprint.Footprint;
+    enum PixelKind {
+        Rgba8,
+        Bgra8,
+        Rgb10A2,
+    }
+    let kind = match f.Format {
+        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => PixelKind::Rgba8,
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => PixelKind::Bgra8,
+        DXGI_FORMAT_R10G10B10A2_UNORM => PixelKind::Rgb10A2,
+        other => {
+            tracing::warn!(format = other.0, "screenshot: unsupported swapchain format");
+            return;
+        }
+    };
+    let w = f.Width;
+    let h = f.Height;
+    let pitch = f.RowPitch as usize;
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copy finished (`self.execute` waited for it); mapping spans `pitch * h`.
+    let raw = unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            tracing::warn!("screenshot: failed to map readback buffer");
+            return;
+        }
+        let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * h as usize);
+        let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+        for y in 0..h as usize {
+            raw.push(0);
+            let row = &rows[y * pitch..];
+            for x in 0..w as usize {
+                let p = &row[x * 4..][..4];
+                match kind {
+                    PixelKind::Rgba8 => raw.extend_from_slice(&p[..3]),
+                    PixelKind::Bgra8 => raw.extend([p[2], p[1], p[0]]),
+                    PixelKind::Rgb10A2 => {
+                        let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                        raw.extend([
+                            ((v & 0x3FF) >> 2) as u8,
+                            (((v >> 10) & 0x3FF) >> 2) as u8,
+                            (((v >> 20) & 0x3FF) >> 2) as u8,
+                        ]);
+                    }
+                }
+            }
+        }
+        buffer.Unmap(0, None);
+        raw
+    };
+    let dir = screenshot_dir();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let path = dir.join(format!("screenshot-{ts}-{w}x{h}.png"));
+    let write = move || {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, dir = %dir.display(), "screenshot: could not create folder");
+            return;
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut header = Vec::new();
+        header.extend(w.to_be_bytes());
+        header.extend(h.to_be_bytes());
+        header.extend([8, 2, 0, 0, 0]); // 8-bit RGB
+        chunk(&mut png, b"IHDR", &header);
+        let mut compressed = vec![0u8; zlib_rs::compress_bound(raw.len())];
+        let (idat, rc) = zlib_rs::compress_slice(&mut compressed, &raw, zlib_rs::DeflateConfig::new(3));
+        debug_assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+        chunk(&mut png, b"IDAT", idat);
+        chunk(&mut png, b"IEND", &[]);
+        match std::fs::write(&path, png) {
+            Ok(()) => tracing::info!(path = %path.display(), width = w, height = h, "screenshot: saved full-resolution PNG"),
+            Err(e) => tracing::warn!(error = %e, path = %path.display(), "screenshot: failed to write PNG"),
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("screenshot".into()).spawn(write) {
+        tracing::warn!(error = %e, "screenshot: could not spawn writer thread");
     }
 }
 

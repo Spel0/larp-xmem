@@ -307,8 +307,14 @@ case "$GPU_VENDOR" in
     if [[ "$_is_rdna2" -eq 1 ]]; then
       export LARP_RT_COPY_SRV="${LARP_RT_COPY_SRV:-1}"
       if [[ -z "${LARP_BARRIER_PFP_SYNC:-}" ]]; then
-        _radv_so="$(ldconfig -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/ && !found {print $NF; found=1}')"
-        [[ -z "$_radv_so" && -f /usr/lib/libvulkan_radeon.so ]] && _radv_so=/usr/lib/libvulkan_radeon.so
+        _ldconfig="$(PATH="$PATH:/sbin:/usr/sbin" command -v ldconfig 2>/dev/null || true)"
+        _radv_so=""
+        if [[ -n "$_ldconfig" ]]; then
+          _radv_so="$("$_ldconfig" -p 2>/dev/null | awk '/libvulkan_radeon\.so.*x86-64/ && !found {print $NF; found=1}')"
+        fi
+        for _cand in /usr/lib/libvulkan_radeon.so /usr/lib64/libvulkan_radeon.so /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so; do
+          [[ -z "$_radv_so" && -f "$_cand" ]] && _radv_so="$_cand"
+        done
         if [[ -n "$_radv_so" ]] && grep -aoE 'Mesa (26\.[3-9]|2[7-9]\.|[3-9][0-9]\.)' "$_radv_so" >/dev/null 2>&1; then
           export LARP_BARRIER_PFP_SYNC=1
         fi
@@ -318,13 +324,19 @@ case "$GPU_VENDOR" in
 esac
 
 # HDR10 on Linux/Proton requires the Wayland driver + PROTON_ENABLE_HDR=1.
+# Skip forcing PROTON_ENABLE_WAYLAND when launching inside Gamescope (XWayland).
+if [[ "${LARP_GAMESCOPE:-0}" == "1" ]] && command -v gamescope >/dev/null 2>&1 && [[ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]]; then
+  export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-0}"
+fi
 case "${LARP_HDR:-auto}" in
   on|1|true|yes)
-    export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+    if [[ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" && "${LARP_GAMESCOPE:-0}" != "1" ]]; then
+      export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
+    fi
     export PROTON_ENABLE_HDR="${PROTON_ENABLE_HDR:-1}"
     ;;
   auto)
-    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" && -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" && "${LARP_GAMESCOPE:-0}" != "1" ]]; then
       export PROTON_ENABLE_WAYLAND="${PROTON_ENABLE_WAYLAND:-1}"
       export PROTON_ENABLE_HDR="${PROTON_ENABLE_HDR:-1}"
     fi
@@ -429,6 +441,22 @@ if [[ "$NO_TAIL" -eq 0 ]]; then
 fi
 
 LAUNCH_CMD=()
+if [[ "${LARP_GAMESCOPE:-0}" == "1" ]] && command -v gamescope >/dev/null 2>&1 && [[ -z "${GAMESCOPE_WAYLAND_DISPLAY:-}" ]]; then
+  LAUNCH_CMD+=(gamescope)
+  if [[ "${LARP_RESOLUTION:-}" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+    LAUNCH_CMD+=(-w "${BASH_REMATCH[1]}" -h "${BASH_REMATCH[2]}")
+  fi
+  LAUNCH_CMD+=(-f --adaptive-sync --immediate-flips)
+  case "${LARP_HDR:-auto}" in
+    on|1|true|yes) LAUNCH_CMD+=(--hdr-enabled) ;;
+  esac
+  if [[ -n "${LARP_GAMESCOPE_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    _gs_extra=(${LARP_GAMESCOPE_ARGS})
+    LAUNCH_CMD+=("${_gs_extra[@]}")
+  fi
+  LAUNCH_CMD+=(--)
+fi
 if [[ "${LARP_GAME_PERFORMANCE:-0}" == "1" ]] && command -v game-performance >/dev/null 2>&1; then
   LAUNCH_CMD+=(game-performance)
 fi
@@ -444,6 +472,19 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   larp_inhibit_idle_start || true
 fi
 
+# AMD's FidelityFX frame generation reads the Windows build and does not start on a Windows 10
+# build, which is what a Proton prefix reports ("the context could not be made (FidelityFX 6)").
+# Report Windows 11 to larp.exe only (Wine's per-program setting), once per prefix.
+# LARP_WIN11=0 leaves the prefix as it is.
+if [[ "$DRY_RUN" -eq 0 && "$GPU_VENDOR" == "amd" && -n "${LARP_FSR_PATH:-}" && "${LARP_WIN11:-1}" != "0" ]]     && ! larp_has_win11_appdefault "$WINEPREFIX/pfx/user.reg"; then
+  printf 'Reporting Windows 11 to larp.exe for FSR frame generation (LARP_WIN11=0 skips this)...
+'
+  if ! umu-run reg add 'HKCU\Software\Wine\AppDefaults\larp.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1; then
+    printf 'warning: could not set Windows 11 for larp.exe: FSR frame generation may not start.
+' >&2
+  fi
+fi
+
 set +e
 "${LAUNCH_CMD[@]}"
 UMU_RC=$?
@@ -451,6 +492,10 @@ set -e
 
 sleep 0.2
 LARP_RC="$(sed -n 's/^\[larp exited with code \([0-9-]*\)\].*/\1/p' "$LARP_LINUX_LOG" | tail -n 1 | tr -d '\r')"
+
+# A run that ended before its first frame (#4000): say what is known and which
+# Proton to try, whatever the exit status was.
+larp_no_first_frame_hint "$LARP_LINUX_LOG" "$PROTON_DIR"
 
 if [[ "$UMU_RC" -ne 0 ]]; then
   exit "$UMU_RC"

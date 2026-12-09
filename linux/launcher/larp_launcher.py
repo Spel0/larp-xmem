@@ -330,6 +330,7 @@ class LauncherConfig:
     game_exe: str = ""
     proton_path: str = ""
     resolution: str = ""
+    monitor: str = ""
     display_mode: str = "borderless"
     hdr: str = "auto"
     ultrawide_hud: str = "1"
@@ -351,6 +352,8 @@ class LauncherConfig:
     mangohud: bool = False
     gamemode: bool = False
     game_performance: bool = False
+    gamescope: bool = False
+    gamescope_args: str = ""
     extra: dict[str, str] = field(default_factory=dict)
     overrides: dict[str, str] = field(default_factory=dict)
 
@@ -404,6 +407,8 @@ class LauncherConfig:
         cfg.game_exe = raw.pop("LARP_GAME_EXE", cfg.game_exe)
         cfg.proton_path = raw.pop("PROTONPATH", cfg.proton_path)
         cfg.resolution = raw.pop("LARP_RESOLUTION", cfg.resolution)
+        mon_raw = raw.pop("LARP_MONITOR", "").strip().lower()
+        cfg.monitor = "" if mon_raw in ("", "auto", "primary", "default", "0") else mon_raw
         cfg.display_mode = raw.pop("LARP_DISPLAY_MODE", "") or "borderless"
         cfg.hdr = raw.pop("LARP_HDR", "") or "auto"
         uw_raw = raw.pop("LARP_EXPERIMENTAL_VIRTUAL_HUD", "").strip().lower()
@@ -439,6 +444,8 @@ class LauncherConfig:
         cfg.mangohud = raw.pop("LARP_MANGOHUD", "") == "1"
         cfg.gamemode = raw.pop("LARP_GAMEMODE", "") == "1"
         cfg.game_performance = raw.pop("LARP_GAME_PERFORMANCE", "") == "1"
+        cfg.gamescope = raw.pop("LARP_GAMESCOPE", "") == "1"
+        cfg.gamescope_args = raw.pop("LARP_GAMESCOPE_ARGS", "").strip()
         cfg.extra = raw
         cfg.overrides = ov
         return cfg
@@ -451,6 +458,10 @@ class LauncherConfig:
         if self.proton_path:
             env["PROTONPATH"] = self.proton_path
         env["LARP_RESOLUTION"] = self.resolution or "1920x1080"
+        if self.monitor and self.monitor != "auto":
+            env["LARP_MONITOR"] = self.monitor
+        else:
+            env.pop("LARP_MONITOR", None)
         env["LARP_DISPLAY_MODE"] = self.display_mode or "borderless"
         env["LARP_HDR"] = self.hdr or "auto"
         if is_ultrawide_resolution(env["LARP_RESOLUTION"]):
@@ -475,7 +486,10 @@ class LauncherConfig:
             env.pop("LARP_MIP_BIAS", None)
             env.pop("LARP_SHARPENING", None)
         env["LARP_FRAME_GENERATION"] = self.frame_gen
-        env["LARP_FRAME_GENERATOR"] = self.frame_generator
+        if self.frame_gen != "off":
+            env["LARP_FRAME_GENERATOR"] = self.frame_generator
+        else:
+            env.pop("LARP_FRAME_GENERATOR", None)
         if self.fsr_fg_version and self.fsr_fg_version != "default":
             env["LARP_FSR_FG_VERSION"] = self.fsr_fg_version
         else:
@@ -504,6 +518,7 @@ class LauncherConfig:
             (self.mangohud, "LARP_MANGOHUD"),
             (self.gamemode, "LARP_GAMEMODE"),
             (self.game_performance, "LARP_GAME_PERFORMANCE"),
+            (self.gamescope, "LARP_GAMESCOPE"),
         ):
             if flag:
                 env[key] = "1"
@@ -519,6 +534,10 @@ class LauncherConfig:
         env.setdefault("VKD3D_SHADER_DEBUG", "none")
         env.setdefault("GLIBC_TUNABLES", "glibc.pthread.rseq=0")
         env.setdefault("DISABLE_LSFGVK", "1")
+        if self.gamescope and self.gamescope_args:
+            env["LARP_GAMESCOPE_ARGS"] = self.gamescope_args
+        else:
+            env.pop("LARP_GAMESCOPE_ARGS", None)
         return env
 
     def to_env_dict(self) -> dict[str, str]:
@@ -597,6 +616,7 @@ def run_selftest() -> int:
             larp_home=td,
             game_exe="/tmp/game.exe",
             resolution="3440x1440",
+            monitor="2",
             display_mode="fullscreen",
             hdr="on",
             ultrawide_hud="1",
@@ -610,11 +630,14 @@ def run_selftest() -> int:
             mangohud=True,
             gamemode=True,
             game_performance=True,
+            gamescope=True,
+            gamescope_args="-W 2560 -H 1440",
             overrides={"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"},
         )
         cfg.save(p)
         loaded = LauncherConfig.load(p)
         assert loaded.resolution == "3440x1440"
+        assert loaded.monitor == "2"
         assert loaded.display_mode == "fullscreen"
         assert loaded.hdr == "on"
         assert loaded.ultrawide_hud == "1"
@@ -628,8 +651,11 @@ def run_selftest() -> int:
         assert loaded.mangohud is True
         assert loaded.gamemode is True
         assert loaded.game_performance is True
+        assert loaded.gamescope is True
+        assert loaded.gamescope_args == "-W 2560 -H 1440"
         assert loaded.overrides == {"LARP_RADV_TRANSFER_QUEUE": "0", "MANGOHUD": "1"}
         env = loaded.to_env_dict()
+        assert env["LARP_MONITOR"] == "2"
         assert env["LARP_DISPLAY_MODE"] == "fullscreen"
         assert env["LARP_HDR"] == "on"
         assert env["LARP_EXPERIMENTAL_VIRTUAL_HUD"] == "1"
@@ -639,6 +665,8 @@ def run_selftest() -> int:
         assert env["LARP_MANGOHUD"] == "1"
         assert env["LARP_GAMEMODE"] == "1"
         assert env["LARP_GAME_PERFORMANCE"] == "1"
+        assert env["LARP_GAMESCOPE"] == "1"
+        assert env["LARP_GAMESCOPE_ARGS"] == "-W 2560 -H 1440"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
@@ -1269,6 +1297,33 @@ def run_gui() -> int:
 
             # Card 1: Display
             g_disp = group(gv, "Display")
+            self.mon_cb = ComboBox()
+            self.mon_cb.addItem("Auto (Primary)", "")
+            primary_screen = QApplication.primaryScreen()
+            screens = list(QApplication.screens())
+            screens.sort(key=lambda s: (s != primary_screen, s.geometry().x(), s.geometry().y()))
+            for idx, scr in enumerate(screens, start=1):
+                geo = scr.geometry()
+                dpr = scr.devicePixelRatio() or 1.0
+                pw = int(round(geo.width() * dpr))
+                ph = int(round(geo.height() * dpr))
+                hz = int(round(scr.refreshRate()))
+                name = scr.name() or f"Display {idx}"
+                hz_part = f" @ {hz} Hz" if 30 <= hz <= 360 else ""
+                prim_part = " [Primary]" if scr == primary_screen else ""
+                self.mon_cb.addItem(f"{idx}: {name} ({pw}×{ph}{hz_part}){prim_part}", str(idx))
+            if self.cfg.monitor and all(
+                self.mon_cb.itemData(i) != self.cfg.monitor for i in range(self.mon_cb.count())
+            ):
+                self.mon_cb.addItem(f"Monitor {self.cfg.monitor}", self.cfg.monitor)
+            mon_idx = next(
+                (i for i in range(self.mon_cb.count()) if self.mon_cb.itemData(i) == self.cfg.monitor),
+                0,
+            )
+            self.mon_cb.setCurrentIndex(mon_idx)
+            self.mon_cb.currentIndexChanged.connect(self._on_setting_changed)
+            g_disp.add("Monitor", "Display to open the game window on (primary first, then left-to-right).", self.mon_cb)
+
             self.res_cb = ComboBox()
             self.res_cb.setEditable(True)
             res_options = list(RESOLUTIONS)
@@ -1403,6 +1458,13 @@ def run_gui() -> int:
                 self.sharp_cb,
             )
 
+            self.fg_cb = ComboBox()
+            self._fg_modes = fg_mode_options(self.gpu_arch, self.cfg.frame_generator or "auto")
+            self.fg_cb.addItems(self._fg_modes)
+            self.fg_cb.setCurrentText(self.cfg.frame_gen if self.cfg.frame_gen in self._fg_modes else self._fg_modes[0])
+            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
+            self.g_up.add("Frame Generation", "Interpolated frames multiplier.", self.fg_cb)
+
             self._fg_gen_options = fg_generator_options(self.gpu_arch)
             self.fg_gen_cb = ComboBox()
             for lbl, val in self._fg_gen_options:
@@ -1412,13 +1474,6 @@ def run_gui() -> int:
             self.fg_gen_cb.setCurrentIndex(gen_idx)
             self.fg_gen_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fg_gen_row = self.g_up.add("Frame Generator", "Backend used for frame generation.", self.fg_gen_cb)
-
-            self.fg_cb = ComboBox()
-            self._fg_modes = fg_mode_options(self.gpu_arch, self.cfg.frame_generator or "auto")
-            self.fg_cb.addItems(self._fg_modes)
-            self.fg_cb.setCurrentText(self.cfg.frame_gen if self.cfg.frame_gen in self._fg_modes else self._fg_modes[0])
-            self.fg_cb.currentTextChanged.connect(self._on_setting_changed)
-            self.g_up.add("Frame Generation", "Interpolated frames multiplier.", self.fg_cb)
 
             self.fsr_fg_ver_cb = ComboBox()
             for lbl, val in FSR_FG_VERSIONS:
@@ -1518,11 +1573,34 @@ def run_gui() -> int:
             self.mangohud_cb: QCheckBox | None = None
             self.gamemode_cb: QCheckBox | None = None
             self.gameperf_cb: QCheckBox | None = None
+            self.gamescope_cb: QCheckBox | None = None
+            self.gamescope_args_edit: QLineEdit | None = None
+            self.gamescope_args_row: QWidget | None = None
+            self.p_wrap_group: SettingsGroup | None = None
             has_mh = shutil.which("mangohud") is not None
             has_gm = shutil.which("gamemoderun") is not None
             has_gp = shutil.which("game-performance") is not None
-            if has_mh or has_gm or has_gp:
+            has_gs = shutil.which("gamescope") is not None
+            if has_mh or has_gm or has_gp or has_gs:
                 p_wrap = group(lv, "Launch Wrappers")
+                self.p_wrap_group = p_wrap
+                if has_gs:
+                    self.gamescope_cb = QCheckBox("Enable")
+                    self.gamescope_cb.setChecked(self.cfg.gamescope)
+                    self.gamescope_cb.stateChanged.connect(self._on_setting_changed)
+                    p_wrap.add(
+                        "Gamescope",
+                        "Wrap in Gamescope with --adaptive-sync --immediate-flips (prevents FG ghosting) and matches Resolution.",
+                        self.gamescope_cb,
+                    )
+                    self.gamescope_args_edit = QLineEdit(self.cfg.gamescope_args)
+                    self.gamescope_args_edit.setPlaceholderText("e.g. -W 2560 -H 1440 --mangoapp")
+                    self.gamescope_args_edit.textChanged.connect(self._on_setting_changed)
+                    self.gamescope_args_row = p_wrap.add(
+                        "Gamescope Flags",
+                        "Extra flags passed to gamescope before -- (e.g. output size -W/-H).",
+                        self.gamescope_args_edit,
+                    )
                 if has_mh:
                     self.mangohud_cb = QCheckBox("Enable")
                     self.mangohud_cb.setChecked(self.cfg.mangohud)
@@ -1697,8 +1775,13 @@ def run_gui() -> int:
             self.g_up.set_row_visible(self.fsr4_model_row, upscaler == "fsr" and bool(self._fsr4_options))
             self.g_up.set_row_visible(self.mip_bias_row, upscaler != "off")
             self.g_up.set_row_visible(self.sharp_row, upscaler != "off")
-            self.g_up.set_row_visible(self.fg_gen_row, True)
+            self.g_up.set_row_visible(self.fg_gen_row, fg_on)
             self.g_up.set_row_visible(self.fsr_fg_ver_row, fg_on and effective_gen == "fsr")
+            if getattr(self, "p_wrap_group", None) is not None and getattr(self, "gamescope_args_row", None) is not None:
+                self.p_wrap_group.set_row_visible(
+                    self.gamescope_args_row,
+                    bool(self.gamescope_cb is not None and self.gamescope_cb.isChecked()),
+                )
 
         def _on_setting_changed(self, *_args: object) -> None:
             self._sync_contextual_visibility()
@@ -1847,6 +1930,7 @@ def run_gui() -> int:
             self.cfg.larp_home = self.home_edit.text().strip()
             self.cfg.proton_path = str(self.proton_cb.currentData() or "")
             self.cfg.resolution = self.res_cb.currentText().strip()
+            self.cfg.monitor = str(self.mon_cb.currentData() or "")
             self.cfg.display_mode = str(self.mode_cb.currentData() or "borderless")
             self.cfg.hdr = str(self.hdr_cb.currentData() or "auto")
             self.cfg.ultrawide_hud = str(self.uw_hud_cb.currentData() or "1")
@@ -1875,6 +1959,10 @@ def run_gui() -> int:
                 self.cfg.gamemode = self.gamemode_cb.isChecked()
             if self.gameperf_cb is not None:
                 self.cfg.game_performance = self.gameperf_cb.isChecked()
+            if self.gamescope_cb is not None:
+                self.cfg.gamescope = self.gamescope_cb.isChecked()
+            if self.gamescope_args_edit is not None:
+                self.cfg.gamescope_args = self.gamescope_args_edit.text().strip()
             self.cfg.overrides = LauncherConfig.parse_env_text(self.env_edit.toPlainText())
             return self.cfg
 
