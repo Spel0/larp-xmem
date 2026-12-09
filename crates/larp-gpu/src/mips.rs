@@ -1563,7 +1563,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
 /// background worker so `Host::mips_send` on the submit thread hits the
 /// `OnceLock` cache instead of stalling on `CreatePlacedResource`.
 fn prewarm_texture(hosted: Arc<Hosted>) {
-    if hosted.made().is_some() {
+    if crate::host::async_mips_record() || hosted.made().is_some() {
         return;
     }
     static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<Arc<Hosted>>> =

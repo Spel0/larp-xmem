@@ -8113,6 +8113,7 @@ fn tex_record_worker() {
                 q.recording = false;
             }
             cv.notify_all();
+            crate::allocators::release_thread_allocators();
             crate::texevents::wait_for_ready_uploads();
             // Briefly coalesce so all 4 `larp-textures` workers can finish
             // in-flight textures into one batched command list instead of
@@ -8130,9 +8131,6 @@ fn tex_record_worker() {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
         };
-        let Some((lease, list)) = host.small_list() else {
-            fail(format_args!("no host list for background texture drain recorder"));
-        };
         let read = crate::texevents::shader_read();
         let mut seen = FastSet::default();
         seen.reserve(uploads.len());
@@ -8142,6 +8140,17 @@ fn tex_record_worker() {
             .filter(|h| seen.insert(std::sync::Arc::as_ptr(*h) as usize))
             .filter_map(|h| Some((h.clone(), h.texture(crate::texevents::Maker::Thread)?.clone())))
             .collect();
+        if textures_with_res.is_empty() {
+            {
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                q.recording = false;
+            }
+            cv.notify_all();
+            continue;
+        }
+        let Some((lease, list)) = host.small_list() else {
+            fail(format_args!("no host list for background texture drain recorder"));
+        };
         let to_copy: Vec<D3D12_RESOURCE_BARRIER> = textures_with_res
             .iter()
             .filter(|(h, _)| h.ready() || in_flight_snapshot.contains(&(std::sync::Arc::as_ptr(h) as usize)))
@@ -8184,7 +8193,13 @@ fn tex_record_worker() {
             })()
         };
         let cmd = match closed {
-            Ok(cmd) => cmd,
+            Ok(cmd) => {
+                // Mark the allocator no longer recording immediately so a
+                // second batch in the same frame reuses this allocator instead
+                // of allocating a new `ID3D12CommandAllocator` (VRAM/GTT leak).
+                lease.closed();
+                cmd
+            }
             Err(e) => fail(format_args!("background texture drain command list failed ({e})")),
         };
         let textures: Vec<std::sync::Arc<crate::texevents::Hosted>> =
@@ -8197,8 +8212,13 @@ fn tex_record_worker() {
             }
             q.ready.push_back(ReadyDrainBatch { lease, list, cmd, textures, buffers });
             q.recording = false;
+            cv.notify_all();
+            // Backpressure: cap pre-recorded lists in flight so `SMALL_LISTS`
+            // never grows unbounded during long pauses or loading screens.
+            while q.ready.len() >= 4 {
+                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
         }
-        cv.notify_all();
     }
 }
 
@@ -8206,7 +8226,7 @@ fn tex_record_worker() {
 /// `ResourceBarrier` command lists on a dedicated background thread
 /// (`larp-mips-record`) so the GPU submit thread only submits already-closed
 /// command lists. On by default under Wine/Proton; set `=0` to record inline.
-fn async_mips_record() -> bool {
+pub(crate) fn async_mips_record() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| match std::env::var("LARP_ASYNC_MIPS_RECORD").ok().as_deref() {
         Some("0") | Some("off") | Some("false") => false,
@@ -8235,10 +8255,10 @@ struct MipRecQueue {
     in_flight_ready: FastSet<usize>,
 }
 
-static READY_MIPS: OnceLock<Mutex<MipRecQueue>> = OnceLock::new();
+static READY_MIPS: OnceLock<(Mutex<MipRecQueue>, std::sync::Condvar)> = OnceLock::new();
 
-fn ready_mips() -> &'static Mutex<MipRecQueue> {
-    READY_MIPS.get_or_init(|| Mutex::new(MipRecQueue::default()))
+fn ready_mips() -> &'static (Mutex<MipRecQueue>, std::sync::Condvar) {
+    READY_MIPS.get_or_init(|| (Mutex::new(MipRecQueue::default()), std::sync::Condvar::new()))
 }
 
 fn ensure_mips_recorder() {
@@ -8261,10 +8281,28 @@ fn mips_record_worker() {
         state: D3D12_RESOURCE_STATES,
     }
 
+    let (lock, cv) = ready_mips();
     loop {
+        // Backpressure: cap pre-recorded mip lists in flight so we don't grow
+        // `SMALL_LISTS` / command allocators or race ahead of `Store::trim`.
+        {
+            let q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if q.ready.len() >= 4 {
+                drop(q);
+                crate::allocators::release_thread_allocators();
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while q.ready.len() >= 4 {
+                    q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+        }
         let ops = crate::mips::take();
         if ops.is_empty() {
+            crate::allocators::release_thread_allocators();
             crate::mips::wait_for_ops();
+            // Briefly coalesce so rapid `exchange()` bursts batch into one
+            // command list instead of creating a new list per mip op.
+            std::thread::sleep(std::time::Duration::from_micros(500));
             continue;
         }
         let Some(host) = host_if_initialized() else {
@@ -8276,7 +8314,7 @@ fn mips_record_worker() {
             fail(format_args!("no host list for background mip recorder"));
         };
         let in_flight_snapshot: FastSet<usize> = {
-            let q = ready_mips().lock().unwrap_or_else(|e| e.into_inner());
+            let q = lock.lock().unwrap_or_else(|e| e.into_inner());
             q.in_flight_ready.clone()
         };
         let find = |seen: &mut Vec<Seen>,
@@ -8418,11 +8456,17 @@ fn mips_record_worker() {
             })()
         };
         let cmd = match closed {
-            Ok(cmd) => cmd,
+            Ok(cmd) => {
+                // Mark the allocator no longer recording immediately so later
+                // batches in the same frame reuse it instead of leaking new
+                // `ID3D12CommandAllocator`s (VRAM/GTT).
+                lease.closed();
+                cmd
+            }
             Err(e) => fail(format_args!("background mip recorder could not record list ({e})")),
         };
         let seen_hosted: Vec<std::sync::Arc<Hosted>> = seen.into_iter().map(|s| s.hosted).collect();
-        let mut q = ready_mips().lock().unwrap_or_else(|e| e.into_inner());
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         for h in &seen_hosted {
             q.in_flight_ready.insert(std::sync::Arc::as_ptr(h) as usize);
         }
@@ -9499,6 +9543,9 @@ impl Host {
                         q.in_flight_ready.remove(&(std::sync::Arc::as_ptr(h) as usize));
                     }
                 }
+                if !drained.is_empty() {
+                    cv.notify_all();
+                }
                 drained
             };
             let wait_us = t1_pre.elapsed().as_micros() as u64;
@@ -9697,8 +9744,9 @@ impl Host {
         crate::mips::submission();
         if async_mips_record() {
             ensure_mips_recorder();
+            let (lock, cv) = ready_mips();
             let batches: Vec<ReadyMipBatch> = {
-                let mut q = ready_mips().lock().unwrap_or_else(|e| e.into_inner());
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
                 if q.ready.is_empty() {
                     return;
                 }
@@ -9709,6 +9757,7 @@ impl Host {
                         q.in_flight_ready.remove(&(std::sync::Arc::as_ptr(h) as usize));
                     }
                 }
+                cv.notify_all();
                 drained
             };
             self.graphics_send(crate::queues::SEND_MIP_HANDLES, |_| false);
