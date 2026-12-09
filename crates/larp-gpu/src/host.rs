@@ -9407,7 +9407,7 @@ impl Host {
     /// lists submitted so far left it in to the copy destination layout
     /// where those do not hold a copy's write (`crate::barriers::bracket`),
     /// copies every upload in event order, and takes it back.
-    fn object_send(&self, number: u64) {
+    fn object_send(&self, number: u64, mut pre: Option<&mut Vec<Option<ID3D12CommandList>>>) {
         let _zone = larp_tracy::zone!("object_send");
         let uploads = crate::texevents::take_objects();
         if uploads.is_empty() {
@@ -9455,7 +9455,12 @@ impl Host {
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    let cmd: ID3D12CommandList = list.cast()?;
+                    if let Some(batch) = pre.as_deref_mut() {
+                        batch.push(Some(cmd));
+                    } else {
+                        self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(cmd)]);
+                    }
                     Ok(())
                 })?;
                 Ok(())
@@ -9465,7 +9470,9 @@ impl Host {
             fail(format_args!("the texture events' uploads into texture objects could not be sent ({e})"));
         }
         keep_small(number, (lease, list), Vec::new());
-        self.card_sent(crate::queues::GRAPHICS);
+        if pre.is_none() {
+            self.card_sent(crate::queues::GRAPHICS);
+        }
         // Until this submission has finished (it is counted started).
         for u in uploads {
             retire(u.buffer);
@@ -11366,7 +11373,8 @@ impl Host {
         submitting(1, 1);
         let number = active.advance_started();
         crate::queues::submitted(crate::queues::GRAPHICS);
-        self.object_send(number);
+        let mut send_buf: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2);
+        self.object_send(number, Some(&mut send_buf));
         let from = submitted[crate::queues::GRAPHICS];
         let mut touch = Touch { from, ..Touch::default() };
         if self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire) > 0 {
@@ -11375,8 +11383,9 @@ impl Host {
             }
             self.graphics_lists(&touch, 0);
         }
+        send_buf.push(list.list.cast().ok());
         let fence = crate::submitzones::host(|| {
-            self.send_lists(&mut submitted, crate::queues::GRAPHICS, &[list.list.cast().ok()])
+            self.send_lists(&mut submitted, crate::queues::GRAPHICS, &send_buf)
         });
         self.card_sent(crate::queues::GRAPHICS);
         let fence = match fence {
@@ -11551,9 +11560,14 @@ impl Host {
             self.order(crate::queues::GRAPHICS, submitted[crate::queues::COMPUTE], crate::queues::WHY_SETUP);
         }
         // Uploads into title texture objects at the title's events
-        // (`crate::texevents`, the video planes): on the queue ahead of
-        // every list of this submission.
-        self.object_send(this_submission);
+        // (`crate::texevents`, the video planes): batched into `lists` on the
+        // graphics queue ahead of every list of this submission (eliminates
+        // a standalone ExecuteCommandLists bubble).
+        let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len() + 1);
+        self.object_send(
+            this_submission,
+            (queue == crate::queues::GRAPHICS).then_some(&mut lists),
+        );
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
@@ -11561,7 +11575,6 @@ impl Host {
         let (lock, before) = ((locked - called).as_micros() as u64, (started - locked).as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::Submissions, 1);
-        let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         let mut firsts = Vec::with_capacity(runs.len());
         // Reuse the submitting thread's `Batch` capacity across submissions.
