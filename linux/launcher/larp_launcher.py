@@ -522,6 +522,7 @@ class LauncherConfig:
     frame_gen: str = "2x"
     frame_generator: str = "fsr"
     fsr_fg_version: str = ""
+    low_latency: bool = True
     frame_rate: str = ""
     console: str = "series-x"
     texture_detail: str = "full"
@@ -614,6 +615,11 @@ class LauncherConfig:
         cfg.fsr_fg_version = raw.pop("LARP_FSR_FG_VERSION", "")
         if cfg.fsr_fg_version.lower() == "default":
             cfg.fsr_fg_version = ""
+        reflex_raw = raw.pop("LARP_REFLEX", None)
+        if reflex_raw is None:
+            cfg.low_latency = True
+        else:
+            cfg.low_latency = reflex_raw.strip().lower() not in ("off", "0", "false", "no")
         cfg.frame_rate = raw.pop("LARP_FRAME_RATE", "")
         cfg.console = raw.pop("LARP_CONSOLE", "").strip().lower() or "series-x"
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
@@ -672,6 +678,7 @@ class LauncherConfig:
             env["LARP_FSR_FG_VERSION"] = self.fsr_fg_version
         else:
             env.pop("LARP_FSR_FG_VERSION", None)
+        env["LARP_REFLEX"] = "on" if self.low_latency else "off"
         if self.frame_rate:
             env["LARP_FRAME_RATE"] = self.frame_rate
         else:
@@ -1728,6 +1735,15 @@ def run_gui() -> int:
             self.fsr_fg_ver_cb.currentIndexChanged.connect(self._on_setting_changed)
             self.fsr_fg_ver_row = self.g_up.add("FSR FG Version", "Pin FSR frame generation version (3.1 or 4.0).", self.fsr_fg_ver_cb)
 
+            self.low_latency_cb = QCheckBox("Enable")
+            self.low_latency_cb.setChecked(self.cfg.low_latency)
+            self.low_latency_cb.stateChanged.connect(self._on_setting_changed)
+            self.g_up.add(
+                "Low Latency (XeLL / Reflex)",
+                "Intel XeLL (AMD/Intel) or NVIDIA Reflex pre-tick sleep (LARP_REFLEX). On by default.",
+                self.low_latency_cb,
+            )
+
             # Card 2: Ray Tracing & Quality (writes to settings.ini)
             g_rt = group(gv, "Ray Tracing & Quality")
             self._title_rt_vals = read_title_settings(self.cfg.larp_home)
@@ -2255,6 +2271,7 @@ def run_gui() -> int:
             else:
                 self.cfg.frame_generator = gen_choice
             self.cfg.fsr_fg_version = str(self.fsr_fg_ver_cb.currentData() or "")
+            self.cfg.low_latency = self.low_latency_cb.isChecked()
             self.cfg.frame_rate = str(self.cap_cb.currentData() or "")
             self.cfg.console = str(self.console_cb.currentData() or "series-x")
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
