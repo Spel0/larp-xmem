@@ -2301,9 +2301,26 @@ static PREP_STAGES: [std::sync::atomic::AtomicU64; 8] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
-/// Sub-stage microseconds inside `tex_send`: [mips_send, texture_drain,
-/// due_mirrors, open_uses].
-static TEX_SUB: [std::sync::atomic::AtomicU64; 4] = [
+/// Sub-stage microseconds inside `tex_send`: [mips_send, drain_take,
+/// due_mirrors, open_uses, drain_record].
+static TEX_SUB: [std::sync::atomic::AtomicU64; 5] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// Fine sub-stage microseconds inside `drain_record`: [pre_wait, pre_sub, rec_left, mirrors].
+static DRAIN_REC_SUB: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+/// Fine sub-stage microseconds inside `small_send`: [take_gather, sparse_send, copy_q, owned_rec].
+static SMALL_SUB: [std::sync::atomic::AtomicU64; 4] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
@@ -8030,6 +8047,161 @@ fn inline_small_copies(host: &Host) -> bool {
     asked.unwrap_or_else(|| host.is_uma())
 }
 
+/// `LARP_ASYNC_TEX_RECORD`: record `Host::texture_drain` `CopyTextureRegion` +
+/// `ResourceBarrier` command lists on a dedicated background thread
+/// (`larp-tex-record`) as soon as `larp-textures` workers finish detiling, so
+/// the GPU submit thread only submits already-closed command lists. On by
+/// default under Wine/Proton; set `=0` to record inline.
+fn async_tex_record() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("LARP_ASYNC_TEX_RECORD").ok().as_deref() {
+        Some("0") | Some("off") | Some("false") => false,
+        Some("1") | Some("on") | Some("true") => true,
+        _ => on_wine(),
+    })
+}
+
+struct ReadyDrainBatch {
+    lease: crate::allocators::Lease,
+    list: ID3D12GraphicsCommandList,
+    cmd: ID3D12CommandList,
+    textures: Vec<std::sync::Arc<crate::texevents::Hosted>>,
+    buffers: Vec<ID3D12Resource>,
+}
+
+// SAFETY: `ID3D12GraphicsCommandList`, `ID3D12CommandList`, `ID3D12Resource`, and
+// `allocators::Lease` are D3D12 thread-safe COM handles moved singly from the
+// background recorder thread to the GPU submit thread after `list.Close()`.
+unsafe impl Send for ReadyDrainBatch {}
+
+#[derive(Default)]
+struct TexRecQueue {
+    ready: std::collections::VecDeque<ReadyDrainBatch>,
+    in_flight_ready: FastSet<usize>,
+    recording: bool,
+}
+
+static READY_DRAIN: OnceLock<(Mutex<TexRecQueue>, std::sync::Condvar)> = OnceLock::new();
+
+fn ready_drain() -> &'static (Mutex<TexRecQueue>, std::sync::Condvar) {
+    READY_DRAIN.get_or_init(|| (Mutex::new(TexRecQueue::default()), std::sync::Condvar::new()))
+}
+
+fn ensure_tex_recorder() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("larp-tex-record".into())
+            .spawn(tex_record_worker);
+        crate::texevents::notify_ready_uploads();
+    });
+}
+
+fn tex_record_worker() {
+    crate::host::frame_thread();
+    let (lock, cv) = ready_drain();
+    loop {
+        let in_flight_snapshot: FastSet<usize> = {
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            q.recording = true;
+            q.in_flight_ready.clone()
+        };
+        let uploads = crate::texevents::take_ready_uploads();
+        if uploads.is_empty() {
+            {
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                q.recording = false;
+            }
+            cv.notify_all();
+            crate::texevents::wait_for_ready_uploads();
+            // Briefly coalesce so all 4 `larp-textures` workers can finish
+            // in-flight textures into one batched command list instead of
+            // allocating one `small_list` per texture. `q.recording` is false
+            // during this sleep, so the submit thread never blocks on it.
+            std::thread::sleep(std::time::Duration::from_micros(500));
+            continue;
+        }
+        let Some(host) = host_if_initialized() else {
+            {
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                q.recording = false;
+            }
+            cv.notify_all();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        };
+        let Some((lease, list)) = host.small_list() else {
+            fail(format_args!("no host list for background texture drain recorder"));
+        };
+        let read = crate::texevents::shader_read();
+        let mut seen = FastSet::default();
+        seen.reserve(uploads.len());
+        let textures_with_res: Vec<(std::sync::Arc<crate::texevents::Hosted>, ID3D12Resource)> = uploads
+            .iter()
+            .map(|u| &u.hosted)
+            .filter(|h| seen.insert(std::sync::Arc::as_ptr(*h) as usize))
+            .filter_map(|h| Some((h.clone(), h.texture(crate::texevents::Maker::Thread)?.clone())))
+            .collect();
+        let to_copy: Vec<D3D12_RESOURCE_BARRIER> = textures_with_res
+            .iter()
+            .filter(|(h, _)| h.ready() || in_flight_snapshot.contains(&(std::sync::Arc::as_ptr(h) as usize)))
+            .map(|(_, texture)| transition(texture, read, D3D12_RESOURCE_STATE_COPY_DEST))
+            .collect();
+        let to_read: Vec<D3D12_RESOURCE_BARRIER> = textures_with_res
+            .iter()
+            .map(|(_, texture)| transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, read))
+            .collect();
+        // SAFETY: `list` is open on this worker thread's private DIRECT allocator;
+        // textures and upload buffers stay alive inside `ReadyDrainBatch` until the
+        // submit thread retires them after submission.
+        let closed: windows::core::Result<ID3D12CommandList> = unsafe {
+            (|| -> windows::core::Result<ID3D12CommandList> {
+                if !to_copy.is_empty() {
+                    list.ResourceBarrier(&to_copy);
+                }
+                for upload in &uploads {
+                    let Some((buffer, copies)) = upload.copies() else { continue };
+                    let Some(texture) = upload.hosted.made() else { continue };
+                    for (subresource, footprint) in copies {
+                        let to = D3D12_TEXTURE_COPY_LOCATION {
+                            pResource: std::mem::transmute_copy(texture),
+                            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                        };
+                        let from = D3D12_TEXTURE_COPY_LOCATION {
+                            pResource: std::mem::transmute_copy(buffer),
+                            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                        };
+                        list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                    }
+                }
+                if !to_read.is_empty() {
+                    list.ResourceBarrier(&to_read);
+                }
+                list.Close()?;
+                list.cast()
+            })()
+        };
+        let cmd = match closed {
+            Ok(cmd) => cmd,
+            Err(e) => fail(format_args!("background texture drain command list failed ({e})")),
+        };
+        let textures: Vec<std::sync::Arc<crate::texevents::Hosted>> =
+            textures_with_res.into_iter().map(|(h, _)| h).collect();
+        let buffers: Vec<ID3D12Resource> = uploads.into_iter().filter_map(|u| u.buffer()).collect();
+        {
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            for h in &textures {
+                q.in_flight_ready.insert(std::sync::Arc::as_ptr(h) as usize);
+            }
+            q.ready.push_back(ReadyDrainBatch { lease, list, cmd, textures, buffers });
+            q.recording = false;
+        }
+        cv.notify_all();
+    }
+}
+
 /// `LARP_ASYNC_MIPS_RECORD`: record `mips_send` `CopyTextureRegion` +
 /// `ResourceBarrier` command lists on a dedicated background thread
 /// (`larp-mips-record`) so the GPU submit thread only submits already-closed
@@ -8694,6 +8866,7 @@ impl Host {
         mut pre: Option<&mut Vec<Option<ID3D12CommandList>>>,
     ) {
         let _zone = larp_tracy::zone!("small_and_heap_send");
+        let t_gather = std::time::Instant::now();
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
@@ -8720,6 +8893,7 @@ impl Host {
             }
             _ => false,
         };
+        SMALL_SUB[0].fetch_add(t_gather.elapsed().as_micros() as u64, Ordering::Relaxed);
         let copy_total = small_and_heap_copy_total(
             pieces.len(),
             up.len(),
@@ -8747,10 +8921,12 @@ impl Host {
                 && total_bytes <= INLINE_COPY_MAX_BYTES
                 && copy_queue_idle;
             if !pieces.is_empty() {
+                let t_sp = std::time::Instant::now();
                 crate::sparse::send(self);
                 if !can_inline {
                     self.copies_behind_tiles();
                 }
+                SMALL_SUB[1].fetch_add(t_sp.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
             let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(copy_total);
             for c in &pieces {
@@ -8785,6 +8961,7 @@ impl Host {
                     });
                 }
             }
+            let t_cp = std::time::Instant::now();
             if !can_inline || !self.copy_send_inline_graphics(number, &copies) {
                 if !pieces.is_empty() && can_inline {
                     // Fallback if inline list creation failed: ensure copy_queue orders after sparse::send.
@@ -8792,6 +8969,7 @@ impl Host {
                 }
                 self.copy_send_refs(number, &copies);
             }
+            SMALL_SUB[2].fetch_add(t_cp.elapsed().as_micros() as u64, Ordering::Relaxed);
             drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
@@ -8826,6 +9004,7 @@ impl Host {
         if owned.is_empty() {
             return;
         }
+        let t_own = std::time::Instant::now();
         self.graphics_send(crate::queues::SEND_READBACK, |t| {
             owned
                 .iter()
@@ -8866,6 +9045,7 @@ impl Host {
         if pre.is_none() {
             self.card_sent(crate::queues::GRAPHICS);
         }
+        SMALL_SUB[3].fetch_add(t_own.elapsed().as_micros() as u64, Ordering::Relaxed);
         let mut held: Vec<std::sync::Arc<crate::shadow::Shadow>> = Vec::with_capacity(owned.len());
         let mut retired_up: Vec<ID3D12Resource> = Vec::new();
         let mut retired_bytes: usize = 0;
@@ -9303,11 +9483,58 @@ impl Host {
         let t0 = std::time::Instant::now();
         self.mips_send(number, pre.as_deref_mut());
         TEX_SUB[0].fetch_add(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
-        let t1 = std::time::Instant::now();
-        if let Some(drained) = crate::texevents::take() {
-            self.texture_drain(number, drained, pre);
+        if async_tex_record() {
+            ensure_tex_recorder();
+            let t1_pre = std::time::Instant::now();
+            let (lock, cv) = ready_drain();
+            let batches: Vec<ReadyDrainBatch> = {
+                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while q.recording {
+                    q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                }
+                let drained: Vec<ReadyDrainBatch> = q.ready.drain(..).collect();
+                for b in &drained {
+                    for h in &b.textures {
+                        h.set_sent(number);
+                        q.in_flight_ready.remove(&(std::sync::Arc::as_ptr(h) as usize));
+                    }
+                }
+                drained
+            };
+            let wait_us = t1_pre.elapsed().as_micros() as u64;
+            DRAIN_REC_SUB[0].fetch_add(wait_us, Ordering::Relaxed);
+            let t1_sub = std::time::Instant::now();
+            if !batches.is_empty() {
+                self.graphics_send(crate::queues::SEND_EVENT_TEXTURES, |_| false);
+                for batch in batches {
+                    if let Some(target) = pre.as_deref_mut() {
+                        target.push(Some(batch.cmd));
+                    } else {
+                        // SAFETY: closed D3D12 command list; resources kept alive until `number`.
+                        unsafe {
+                            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(batch.cmd)]);
+                        }
+                    }
+                    keep_small(number, (batch.lease, batch.list), Vec::new());
+                    for buffer in batch.buffers {
+                        retire(buffer);
+                    }
+                }
+                if pre.is_none() {
+                    self.card_sent(crate::queues::GRAPHICS);
+                }
+            }
+            DRAIN_REC_SUB[1].fetch_add(t1_sub.elapsed().as_micros() as u64, Ordering::Relaxed);
+            TEX_SUB[4].fetch_add(t1_pre.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
+        let t1 = std::time::Instant::now();
+        let drained = crate::texevents::take();
         TEX_SUB[1].fetch_add(t1.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if let Some(drained) = drained {
+            let t1_rec = std::time::Instant::now();
+            self.texture_drain(number, drained, pre);
+            TEX_SUB[4].fetch_add(t1_rec.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
         let t2 = std::time::Instant::now();
         let due = crate::texevents::due();
         if !due.is_empty() {
@@ -9350,6 +9577,7 @@ impl Host {
             crate::texevents::linger(handle, hosted, number);
         }
         if !drained.uploads.is_empty() {
+            let t_left = std::time::Instant::now();
             // (Its textures are the title's streamed ones, named by views
             // in heaps: not tracked per flight.)
             self.graphics_send(crate::queues::SEND_EVENT_TEXTURES, |_| false);
@@ -9431,6 +9659,7 @@ impl Host {
             if pre.is_none() {
                 self.card_sent(crate::queues::GRAPHICS);
             }
+            DRAIN_REC_SUB[2].fetch_add(t_left.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         // Until this submission has finished (it is counted started).
         for upload in drained.uploads {
@@ -9438,8 +9667,12 @@ impl Host {
                 retire(buffer);
             }
         }
-        for handle in drained.mirrors {
-            crate::descriptor::mirror_now(handle);
+        if !drained.mirrors.is_empty() {
+            let t_mir = std::time::Instant::now();
+            for handle in drained.mirrors {
+                crate::descriptor::mirror_now(handle);
+            }
+            DRAIN_REC_SUB[3].fetch_add(t_mir.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
     }
 
@@ -15756,7 +15989,7 @@ struct Meter {
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
-    prev_spike: ([u64; 8], [u64; 4], [u64; 2], u64),
+    prev_spike: ([u64; 8], [u64; 5], [u64; 2], u64),
 }
 
 impl Meter {
@@ -15773,7 +16006,7 @@ impl Meter {
             intervals: Vec::new(),
             caption: None,
             plots: Plots::new(),
-            prev_spike: ([0; 8], [0; 4], [0; 2], 0),
+            prev_spike: ([0; 8], [0; 5], [0; 2], 0),
         }
     }
 
@@ -15833,7 +16066,7 @@ impl Meter {
             });
             if limit_us != 0 {
                 let cur_p: [u64; 8] = std::array::from_fn(|i| PREP_STAGES[i].load(Ordering::Relaxed));
-                let cur_t: [u64; 4] = std::array::from_fn(|i| TEX_SUB[i].load(Ordering::Relaxed));
+                let cur_t: [u64; 5] = std::array::from_fn(|i| TEX_SUB[i].load(Ordering::Relaxed));
                 let cur_s: [u64; 2] = std::array::from_fn(|i| SUBMISSION_US[i].load(Ordering::Relaxed));
                 let cur_d = crate::draw::drawn();
                 if u64::from(us) >= limit_us {
@@ -15843,14 +16076,16 @@ impl Meter {
                     let dd = cur_d.saturating_sub(self.prev_spike.3);
                     tracing::info!(
                         "spike: {:.1} ms (draws={dd}, prep={:.2} ms, gpu_wait={:.2} ms | run_def={:.2}, tex={:.2} \
-                         [mips={:.2}, drain={:.2}, due={:.2}, open={:.2}], small={:.2}, card_before={:.2})",
+                         [mips={:.2}, drain={:.2} (take={:.2}, rec={:.2}), due={:.2}, open={:.2}], small={:.2}, card_before={:.2})",
                         f64::from(us) / 1000.0,
                         ds(0),
                         ds(1),
                         dp(1),
                         dp(5),
                         dt(0),
+                        dt(1) + dt(4),
                         dt(1),
+                        dt(4),
                         dt(2),
                         dt(3),
                         dp(6),
@@ -16170,11 +16405,15 @@ impl Meter {
             {
                 let denom = line_frames.max(1.0) * 1000.0;
                 let s: [f64; 8] = std::array::from_fn(|i| PREP_STAGES[i].swap(0, Ordering::Relaxed) as f64 / denom);
-                let ts: [f64; 4] = std::array::from_fn(|i| TEX_SUB[i].swap(0, Ordering::Relaxed) as f64 / denom);
+                let ts: [f64; 5] = std::array::from_fn(|i| TEX_SUB[i].swap(0, Ordering::Relaxed) as f64 / denom);
+                let dr: [f64; 4] = std::array::from_fn(|i| DRAIN_REC_SUB[i].swap(0, Ordering::Relaxed) as f64 / denom);
+                let sm: [f64; 4] = std::array::from_fn(|i| SMALL_SUB[i].swap(0, Ordering::Relaxed) as f64 / denom);
                 tracing::info!(
                     "  preparing breakdown (ms/frame): ask_once {:.2}, run_deferred {:.2}, prelude {:.2}, flush {:.2}, \
-                     snapshots {:.2}, tex_send {:.2} (mips {:.2}, drain {:.2}, due {:.2}, open {:.2}), small_send {:.2}, card_before {:.2}",
-                    s[0], s[1], s[2], s[3], s[4], s[5], ts[0], ts[1], ts[2], ts[3], s[6], s[7],
+                     snapshots {:.2}, tex_send {:.2} (mips {:.2}, drain {:.2} [take {:.2}, rec {:.2} (wait {:.2}, sub {:.2}, left {:.2}, mir {:.2})], \
+                     due {:.2}, open {:.2}), small_send {:.2} [gather {:.2}, sparse {:.2}, copy_q {:.2}, own {:.2}], card_before {:.2}",
+                    s[0], s[1], s[2], s[3], s[4], s[5], ts[0], ts[1] + ts[4], ts[1], ts[4], dr[0], dr[1], dr[2], dr[3],
+                    ts[2], ts[3], s[6], sm[0], sm[1], sm[2], sm[3], s[7],
                 );
             }
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
