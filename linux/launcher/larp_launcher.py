@@ -357,6 +357,23 @@ QPushButton#ghost, QLabel#chip, QPlainTextEdit { border-radius: 0; }
 QCheckBox::indicator { border-radius: 0; }
 QCheckBox::indicator:checked { background: #ff5c8a; border-color: #ff5c8a; }
 QCheckBox::indicator:indeterminate { background: #86868f; border-color: #86868f; }
+QFrame#updatesHero { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2a1924, stop:1 #15151c); border: 1px solid #54303f; border-radius: 8px; }
+QLabel#updatesEyebrow { color: #ff87aa; font-size: 9pt; font-weight: 700; letter-spacing: 2px; }
+QLabel#updatesTitle { color: #74d9a0; font-size: 20pt; font-weight: 700; }
+QLabel#updatesDescription, QLabel#updatesMode { color: #b7aeb9; font-size: 10pt; }
+QLabel#updatesVersion { color: #ffffff; font-size: 15pt; font-weight: 700; }
+QLabel#updatesSection { color: #f1f2f4; font-size: 14pt; font-weight: 700; }
+QLabel#updatesStatus { color: #a9a6b0; font-size: 10pt; }
+QFrame#releaseCard { background: #17171e; border: 1px solid #30303a; border-radius: 8px; }
+QFrame#releaseCard:hover { border-color: #59404c; }
+QLabel#releaseTitle { color: #f7f4f6; font-size: 12pt; font-weight: 700; }
+QLabel#releaseBadge { color: #ff9ab6; font-size: 9pt; font-weight: 700; letter-spacing: 1px; }
+QLabel#releaseNotes { color: #c6c3cc; background: #101015; border: 1px solid #292831; border-radius: 5px; padding: 14px; }
+QPushButton#releaseToggle { background: #25232c; border: 1px solid #38343e; border-radius: 5px; }
+QPushButton#releaseToggle:hover { background: #382832; border-color: #ff5c8a; }
+QPushButton#releaseAction { background: #3b2531; border: 1px solid #a34b6b; border-radius: 5px; padding: 9px 16px; color: #ffdce7; font-weight: 700; }
+QPushButton#releaseAction:hover { background: #593044; border-color: #ff87aa; }
+QPushButton#releaseAction:disabled { background: #222129; border-color: #34323b; color: #85818b; }
 QToolTip { color: #ececf0; background-color: #24242b; border: 1px solid #686875; padding: 5px; }
 QMenu { color: #ececf0; background-color: #24242b; border: 1px solid #686875; padding: 4px; }
 QMenu::item { color: #ececf0; background-color: transparent; padding: 6px 24px; }
@@ -1467,6 +1484,36 @@ def run_gui() -> int:
                 path.lineTo(cx + 4.0, cy - 2.0)
             p.drawPath(path)
 
+    class ReleaseToggle(QPushButton):
+        """Font-independent chevron for expanding a release's notes."""
+
+        def __init__(self, expanded: bool) -> None:
+            super().__init__()
+            self.expanded = expanded
+            self.setObjectName("releaseToggle")
+            self.setFixedSize(36, 36)
+            self.setAccessibleName("Show or hide changelog")
+            self.setToolTip("Show or hide changelog")
+
+        def paintEvent(self, event: object) -> None:
+            super().paintEvent(event)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(QColor("#ff9ab6"), 2)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            path = QPainterPath()
+            if self.expanded:
+                path.moveTo(13, 20)
+                path.lineTo(18, 15)
+                path.lineTo(23, 20)
+            else:
+                path.moveTo(13, 16)
+                path.lineTo(18, 21)
+                path.lineTo(23, 16)
+            painter.drawPath(path)
+
     class PlayStopButton(QPushButton):
         """Animated PLAY <-> STOP button using the launcher's neon pink/amber palette.
 
@@ -2475,22 +2522,38 @@ def run_gui() -> int:
             updates_page = QWidget()
             updates_page.setObjectName("page")
             uv = QVBoxLayout(updates_page)
-            uv.setContentsMargins(24, 22, 24, 24)
-            uv.setSpacing(12)
-            uv.addWidget(label("Updates & Versions", "h1"))
+            uv.setContentsMargins(32, 28, 32, 32)
+            uv.setSpacing(16)
+            hero = QFrame()
+            hero.setObjectName("updatesHero")
+            hero_layout = QVBoxLayout(hero)
+            hero_layout.setContentsMargins(24, 22, 24, 22)
+            hero_layout.setSpacing(6)
+            hero_layout.addWidget(label("LAUNCHER / UPDATES", "updatesEyebrow"))
+            self.updates_hero_status = label("Checking for updates…", "updatesTitle")
+            hero_layout.addWidget(self.updates_hero_status)
+            hero_layout.addWidget(label("Discover the latest release or explore previous versions.", "updatesDescription", True))
+            hero_layout.addSpacing(12)
+            hero_layout.addWidget(label("INSTALLED VERSION", "updatesEyebrow"))
+            hero_layout.addWidget(label(self.version, "updatesVersion"))
             appimage_mode = bool(os.environ.get("APPIMAGE"))
             mode_note = (
-                f"Installed version: {self.version}  •  Running as AppImage (in-app updates enabled)."
+                "AppImage · Updates can be installed here"
                 if appimage_mode
-                else f"Installed version: {self.version}  •  Running from source (download AppImage to switch versions in-app)."
+                else "Running from source · Use the AppImage to switch versions here"
             )
-            uv.addWidget(label(mode_note, "sub"))
+            hero_layout.addWidget(label(mode_note, "updatesMode", True))
+            uv.addWidget(hero)
             upd_bar = QHBoxLayout()
-            self.updates_status_lbl = label("Loading available versions…", "sub")
+            section = QVBoxLayout()
+            section.setSpacing(4)
+            section.addWidget(label("Available versions", "updatesSection"))
+            self.updates_status_lbl = label("Loading available versions…", "updatesStatus", True)
+            section.addWidget(self.updates_status_lbl)
             self.updates_refresh_btn = QPushButton("Check for Updates")
             self.updates_refresh_btn.setObjectName("ghost")
             self.updates_refresh_btn.clicked.connect(self._load_releases)
-            upd_bar.addWidget(self.updates_status_lbl, 1)
+            upd_bar.addLayout(section, 1)
             upd_bar.addWidget(self.updates_refresh_btn)
             uv.addLayout(upd_bar)
             self.updates_list_box = QWidget()
@@ -2586,6 +2649,7 @@ def run_gui() -> int:
                 return
             self.updates_refresh_btn.setEnabled(False)
             self.updates_status_lbl.setText("Fetching releases from Cloudflare R2…")
+            self.updates_hero_status.setText("Checking for updates…")
             self._rel_worker = ReleaseListWorker()
             self._rel_worker.loaded.connect(self._on_releases_loaded)
             self._rel_worker.failed.connect(self._on_releases_failed)
@@ -2594,6 +2658,7 @@ def run_gui() -> int:
         def _on_releases_failed(self, err: str) -> None:
             self.updates_refresh_btn.setEnabled(True)
             self.updates_status_lbl.setText(f"Could not load releases: {err}")
+            self.updates_hero_status.setText("Unable to check for updates")
 
         def _clear_releases_list(self) -> None:
             self._release_action_btns.clear()
@@ -2610,16 +2675,19 @@ def run_gui() -> int:
             self.updates_refresh_btn.setEnabled(True)
             self._clear_releases_list()
             if not releases:
+                self.updates_hero_status.setText("No releases available")
                 self.updates_status_lbl.setText("No published releases found.")
                 return
             latest_ver = releases[0]["version"]
             if updater.is_newer(self.version, latest_ver):
+                self.updates_hero_status.setText("Update available")
                 self.updates_status_lbl.setText(f"Update available: {latest_ver}  •  {len(releases)} versions listed")
                 if self.stack.currentIndex() != 3:
                     btn = self.nav_group.button(3)
                     if btn:
                         btn.setText("UPDATES •")
             else:
+                self.updates_hero_status.setText("✓  Up to Date")
                 self.updates_status_lbl.setText(f"Up to date ({latest_ver})  •  {len(releases)} versions available")
             for idx, rel in enumerate(releases):
                 card = self._make_release_card(rel, is_latest=(idx == 0), expanded=(idx == 0))
@@ -2636,18 +2704,15 @@ def run_gui() -> int:
             appimage = os.environ.get("APPIMAGE", "")
 
             card = QFrame()
-            card.setObjectName("card")
+            card.setObjectName("releaseCard")
             cv = QVBoxLayout(card)
-            cv.setContentsMargins(16, 12, 16, 12)
+            cv.setContentsMargins(18, 16, 18, 16)
             cv.setSpacing(8)
 
             hdr = QHBoxLayout()
             hdr.setSpacing(10)
-            toggle_btn = QPushButton("▾" if expanded else "▸")
-            toggle_btn.setObjectName("ghost")
-            toggle_btn.setFixedWidth(34)
-            toggle_btn.setToolTip("Show or hide changelog")
-            title_lbl = label(f"freaky-larp {ver}", "title")
+            toggle_btn = ReleaseToggle(expanded)
+            title_lbl = label(f"freaky-larp {ver}", "releaseTitle")
             badges: list[str] = []
             if is_latest:
                 badges.append("LATEST")
@@ -2655,10 +2720,10 @@ def run_gui() -> int:
                 badges.append("INSTALLED")
             elif is_older:
                 badges.append("OLDER")
-            badge_lbl = label("  •  ".join(badges), "sub")
+            badge_lbl = label("  •  ".join(badges), "releaseBadge")
 
             action_btn = QPushButton()
-            action_btn.setObjectName("ghost")
+            action_btn.setObjectName("releaseAction")
             if is_installed:
                 action_btn.setText("Installed")
                 action_btn.setEnabled(False)
@@ -2688,18 +2753,15 @@ def run_gui() -> int:
             body = QLabel(notes)
             body.setWordWrap(True)
             body.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            body.setStyleSheet(
-                "color: #d4d8e4; background: rgba(10, 12, 18, 130); "
-                "border: 1px solid rgba(255, 255, 255, 18); border-radius: 8px; "
-                "padding: 10px 12px; font-size: 12px;"
-            )
+            body.setObjectName("releaseNotes")
             body.setVisible(expanded)
             cv.addWidget(body)
 
             def _toggle() -> None:
                 vis = not body.isVisible()
                 body.setVisible(vis)
-                toggle_btn.setText("▾" if vis else "▸")
+                toggle_btn.expanded = vis
+                toggle_btn.update()
 
             toggle_btn.clicked.connect(_toggle)
             return card
@@ -2753,10 +2815,12 @@ def run_gui() -> int:
         def _on_update_done(self, ver: str) -> None:
             self.progress.setVisible(False)
             self.play_btn.setEnabled(True)
-            self.updates_refresh_btn.setEnabled(True)
+            self.updates_refresh_btn.setEnabled(False)
             self.update_btn.setVisible(False)
+            self.updates_hero_status.setText("Restart required")
+            self.updates_status_lbl.setText(f"Version {ver} installed. Restart the launcher to use it.")
             for b in self._release_action_btns:
-                b.setEnabled(True)
+                b.setEnabled(False)
             self.status_lbl.setText(f"Installed {ver} — restart launcher to use the new version.")
             QMessageBox.information(self, "Version installed", f"freaky-larp {ver} was verified and installed.\n\nRestart the AppImage to launch {ver}.")
 
