@@ -842,7 +842,6 @@ impl HostPipeline {
                     });
                 }
             }
-            places.extend(super::samplers::places(&host.device, &t.static_samplers));
             let mut these = Vec::new();
             for (n, s) in t.static_samplers.iter().enumerate() {
                 these.push(D3D12_STATIC_SAMPLER_DESC {
@@ -862,7 +861,7 @@ impl HostPipeline {
                 });
             }
             if !these.is_empty() {
-                stage_samplers.push((bound.len(), visibility, these));
+                stage_samplers.push((bound.len(), visibility, these, t.static_samplers.as_slice()));
             }
             bound.push(stage);
         }
@@ -884,8 +883,9 @@ impl HostPipeline {
         let tables = !stage_samplers.is_empty()
             && crate::descriptor::host::sampler_lists_wanted()
             && cost + stage_samplers.len() as u32 <= 64;
-        for (at_stage, visibility, these) in stage_samplers {
+        for (at_stage, visibility, these, raw_samplers) in stage_samplers {
             let Some(at) = tables.then(|| crate::descriptor::host::sampler_list(&these)).flatten() else {
+                places.extend(super::samplers::places(&host.device, raw_samplers));
                 samplers.extend(these);
                 continue;
             };
