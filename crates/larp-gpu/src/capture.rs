@@ -705,6 +705,23 @@ pub(crate) fn save_full_res_screenshot(
     }
 }
 
+/// Converts packed `R10G10B10A2_UNORM` rows into tightly packed RGBA8.
+fn ten_to_eight(width: usize, height: usize, pitch: usize, rows: &[u8]) -> Vec<u8> {
+    let mut eight = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for texel in rows[y * pitch..][..width * 4].chunks_exact(4) {
+            let v = u32::from_le_bytes([texel[0], texel[1], texel[2], texel[3]]);
+            eight.extend([
+                ((v & 0x3FF) >> 2) as u8,
+                (((v >> 10) & 0x3FF) >> 2) as u8,
+                (((v >> 20) & 0x3FF) >> 2) as u8,
+                255,
+            ]);
+        }
+    }
+    eight
+}
+
 /// Saves a frame read back by [`read_back`], as the photo asked for
 /// ([`photo`]: whole) and for the capture folder (at half size): 8-bit
 /// colour as it is, and a 10-bit picture as 8-bit, the HDR10 back buffer
@@ -735,7 +752,7 @@ pub(crate) fn save_read_back(
             return;
         }
     };
-    if photo.is_some() && ten && crate::hdr::back_is_pq() {
+    if photo.is_some() && ten && crate::hdr::hdr_active() {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
             tracing::info!("photo: the screen is HDR10; photos are saved in SDR, rolled off as captured frames are (said once)");
