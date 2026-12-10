@@ -72,6 +72,7 @@ class Window:
     longest_ms: float = 0.0
     delta_med_ms: float = 0.0
     delta_p95_ms: float = 0.0
+    delta_max_ms: float = 0.0
     vram_mb: int = 0
     vram_budget_mb: int = 0
     shared_mb: int = 0
@@ -95,13 +96,21 @@ class Summary:
     p99_ms: float
     delta_med_ms: float
     delta_p95_ms: float
+    delta_max_ms: float
+    longest_max_ms: float
+    spikes_gt_60ms: int
+    spikes_gt_100ms: int
     prep_ms: float
     draws: float
     gpu_busy: float
     vram_avg_mb: float
+    vram_start_mb: int
+    vram_end_mb: int
     vram_peak_mb: int
+    vram_slope_mb_min: float
     vram_budget_mb: int
     shared_peak_mb: int
+    shared_drift_mb: int
     gfx_ms: float | None
     cmp_ms: float | None
     between_ms: float | None
@@ -164,6 +173,7 @@ def parse_log(path: Path, min_draws: int) -> Summary:
                     longest_ms=float(m.group(6)),
                     delta_med_ms=float(m.group(7)),
                     delta_p95_ms=float(m.group(8)),
+                    delta_max_ms=float(m.group(9)),
                 )
                 if last_copy is not None:
                     (
@@ -225,6 +235,12 @@ def parse_log(path: Path, min_draws: int) -> Summary:
     cz = [w for w in ingame if w.gfx_ms is not None]
     cq = [w for w in ingame if w.copy_bufobj_mb is not None]
 
+    vram_start = ingame[0].vram_mb
+    vram_end = ingame[-1].vram_mb
+    shared_drift = ingame[-1].shared_mb - ingame[0].shared_mb
+    duration_min = max((total_ms / 1000.0) / 60.0, 1e-6)
+    vram_slope = (vram_end - vram_start) / duration_min
+
     return Summary(
         windows=len(ingame),
         total_frames=total_frames,
@@ -234,13 +250,21 @@ def parse_log(path: Path, min_draws: int) -> Summary:
         p99_ms=statistics.median(w.p99_ms for w in ingame),
         delta_med_ms=statistics.median(w.delta_med_ms for w in ingame),
         delta_p95_ms=statistics.median(w.delta_p95_ms for w in ingame),
+        delta_max_ms=max(w.delta_max_ms for w in ingame),
+        longest_max_ms=max(w.longest_ms for w in ingame),
+        spikes_gt_60ms=sum(1 for w in ingame if w.longest_ms > 60.0),
+        spikes_gt_100ms=sum(1 for w in ingame if w.longest_ms > 100.0),
         prep_ms=wavg([(w.frames, w.prep_ms) for w in ingame]) or 0.0,
         draws=wavg([(w.frames, float(w.draws)) for w in ingame]) or 0.0,
         gpu_busy=wavg([(w.frames, float(w.gpu_busy)) for w in ingame]) or 0.0,
         vram_avg_mb=wavg([(w.frames, float(w.vram_mb)) for w in ingame]) or 0.0,
+        vram_start_mb=vram_start,
+        vram_end_mb=vram_end,
         vram_peak_mb=max(w.vram_mb for w in ingame),
+        vram_slope_mb_min=vram_slope,
         vram_budget_mb=max(w.vram_budget_mb for w in ingame),
         shared_peak_mb=max(w.shared_mb for w in ingame),
+        shared_drift_mb=shared_drift,
         gfx_ms=wavg([(w.frames, w.gfx_ms) for w in cz if w.gfx_ms is not None]),
         cmp_ms=wavg([(w.frames, w.cmp_ms) for w in cz if w.cmp_ms is not None]),
         between_ms=zone_avg("between lists"),
@@ -402,9 +426,17 @@ def main() -> int:
     print(f"Config    : {res} | upscaler={up} | fg={fg} | subrender={s.subrender_workers}")
     print(f"PSOs      : compiled={s.pso_compiled}, manifest_skipped={s.pso_skipped}")
     print(f"FPS / ms  : {s.avg_fps:.2f} fps avg | med {s.med_ms:.1f} ms | p95 {s.p95_ms:.1f} ms | p99 {s.p99_ms:.1f} ms")
-    print(f"Pacing    : frame-to-frame delta med {s.delta_med_ms:.2f} ms | p95 {s.delta_p95_ms:.1f} ms")
+    print(
+        f"Stutter   : delta med {s.delta_med_ms:.2f} ms | delta p95 {s.delta_p95_ms:.1f} ms | "
+        f"delta max {s.delta_max_ms:.1f} ms | longest {s.longest_max_ms:.1f} ms | "
+        f"windows >60ms={s.spikes_gt_60ms}/{s.windows}, >100ms={s.spikes_gt_100ms}/{s.windows}"
+    )
     print(f"Workload  : {s.draws:.0f} draws/f | prep {s.prep_ms:.2f} ms | GPU busy {s.gpu_busy:.0f}%")
-    print(f"Memory    : VRAM avg {s.vram_avg_mb:.0f} MB / peak {s.vram_peak_mb} MB (budget {s.vram_budget_mb} MB) | shared peak {s.shared_peak_mb} MB")
+    print(
+        f"VRAM/Leak : avg {s.vram_avg_mb:.0f} MB | peak {s.vram_peak_mb} MB / {s.vram_budget_mb} MB | "
+        f"drift {s.vram_start_mb}->{s.vram_end_mb} MB ({s.vram_end_mb - s.vram_start_mb:+d} MB, "
+        f"{s.vram_slope_mb_min:+.0f} MB/min) | shared peak {s.shared_peak_mb} MB ({s.shared_drift_mb:+d} MB)"
+    )
 
     if s.gfx_ms is not None:
         print("--- GPU Frame Account (LARP_CARD_TIMES=1) ---")
