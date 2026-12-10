@@ -1246,8 +1246,8 @@ def run_selftest() -> int:
 
 
 def run_gui() -> int:
-    from PySide6.QtCore import QEasingCurve, QPointF, QProcess, QRectF, QSize, Qt, QThread, QTimer, QVariantAnimation, Signal
-    from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
+    from PySide6.QtCore import QEasingCurve, QPointF, QProcess, QRectF, QSize, Qt, QThread, QTimer, QUrl, QVariantAnimation, Signal
+    from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient
     from PySide6.QtWidgets import (
         QApplication,
         QButtonGroup,
@@ -2325,10 +2325,15 @@ def run_gui() -> int:
             self.save_import_dir_btn.setObjectName("ghost")
             self.save_import_dir_btn.setToolTip("Import saves/ and storage/ from an existing folder (keeps settings.ini untouched).")
             self.save_import_dir_btn.clicked.connect(self._import_saves_dir)
+            self.save_open_btn = QPushButton("Open Folder")
+            self.save_open_btn.setObjectName("ghost")
+            self.save_open_btn.setToolTip("Open the save data directory in your file manager.")
+            self.save_open_btn.clicked.connect(self._open_saves_dir)
             self.save_delete_btn = QPushButton("Delete…")
             self.save_delete_btn.setObjectName("ghost")
             self.save_delete_btn.setToolTip("Delete saves/ and storage/ after confirmation (keeps settings.ini untouched).")
             self.save_delete_btn.clicked.connect(self._delete_saves)
+            sh.addWidget(self.save_open_btn)
             sh.addWidget(self.save_backup_btn)
             sh.addWidget(self.save_import_zip_btn)
             sh.addWidget(self.save_import_dir_btn)
@@ -2822,6 +2827,22 @@ def run_gui() -> int:
                 QMessageBox.warning(self, "Game Running", "Stop the game before modifying save files.")
                 return True
             return False
+
+        def _open_saves_dir(self) -> None:
+            root = self._save_root()
+            target = root if root.is_dir() else root.parent
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                QMessageBox.critical(self, "Open Folder Failed", str(exc))
+                return
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+                import subprocess
+
+                try:
+                    subprocess.Popen(["xdg-open", str(target)], start_new_session=True)
+                except OSError as exc:
+                    QMessageBox.critical(self, "Open Folder Failed", f"Could not open {target}:\n{exc}")
 
         def _backup_saves(self) -> None:
             if self._guard_saves_while_running():
