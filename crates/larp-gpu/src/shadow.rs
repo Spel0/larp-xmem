@@ -2304,13 +2304,14 @@ impl Shadow {
         // `LARP_REBAR_BUFOBJ`: back CPU-write/GPU-read buffer objects (`bufobj`)
         // directly in ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` VRAM and write directly
         // on the CPU in `owned_upload`, eliminating ~20 MB/frame of staging copies
-        // and cross-queue `copy_fence` stalls. Opt-in (`=1`) for A/B testing;
-        // promote to default or remove once verified.
+        // and cross-queue `copy_fence` stalls. Enabled by default when the adapter
+        // supports `GPUUploadHeapSupported` (falls back to `DEFAULT` automatically);
+        // set `LARP_REBAR_BUFOBJ=0` to disable.
         static REBAR_BUFOBJ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let rebar = *REBAR_BUFOBJ.get_or_init(|| {
-            matches!(
+            !matches!(
                 std::env::var("LARP_REBAR_BUFOBJ").ok().as_deref().map(str::trim),
-                Some("1" | "on" | "true")
+                Some("0" | "off" | "false")
             )
         });
         let (buffer, mapped) = if rebar
