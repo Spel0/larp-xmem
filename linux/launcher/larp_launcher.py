@@ -32,7 +32,7 @@ CONFIG_PATH = Path(
     os.environ.get("LARP_ENV_FILE", str(Path.home() / ".config/larp/linux.env"))
 ).expanduser()
 
-RESOLUTIONS = ["3440x1440", "2560x1440", "1920x1080", "3840x2160", "5120x1440", "1664x936"]
+RESOLUTIONS = ["3440x1440", "2560x1080", "2560x1440", "1920x1080", "3840x2160", "5120x1440", "1664x936"]
 UPSCALERS = ["fsr", "dlss", "none"]
 SCALES = ["quality", "balanced", "performance", "native"]
 FG_MODES = ["2x", "3x", "4x", "off"]
@@ -936,6 +936,27 @@ def process_stat(pid: int) -> tuple[int, int] | None:
         return None
 
 
+def running_larp_processes() -> list[tuple[int, int]]:
+    """Find this user's live Wine larp.exe run processes with PID reuse protection."""
+    found: list[tuple[int, int]] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+            if len(args) < 2 or args[0].replace(b"\\", b"/").lower().rsplit(b"/", 1)[-1] != b"larp.exe" or args[1] != b"run":
+                continue
+            pid = int(entry.name)
+            stat = process_stat(pid)
+            if stat:
+                found.append((pid, stat[1]))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
 def process_tree(root: int) -> list[tuple[int, int]]:
     children: dict[int, list[int]] = {}
     starts: dict[int, int] = {}
@@ -1239,6 +1260,7 @@ def run_selftest() -> int:
         assert "LARP_HUD_PLACEMENT" not in env16
         assert "LARP_HUD_SCALE" not in env16
     assert is_ultrawide_resolution("3440x1440") is True
+    assert is_ultrawide_resolution("2560x1080") is True
     assert is_ultrawide_resolution("5120x1440") is True
     assert is_ultrawide_resolution("2560x1440") is False
     assert is_ultrawide_resolution("1920x1080") is False
@@ -2633,6 +2655,11 @@ def run_gui() -> int:
             self._refresh_save_summary()
             self._sync_steam_btn()
             self._check_updates()
+            self._external_running = False
+            self._session_timer = QTimer(self)
+            self._session_timer.timeout.connect(self._sync_external_session)
+            self._session_timer.start(2000)
+            self._sync_external_session()
             QTimer.singleShot(200, self._check_non_default_settings)
 
         def _check_non_default_settings(self) -> None:
@@ -3316,7 +3343,22 @@ def run_gui() -> int:
             return self.cfg
 
         def _is_running(self) -> bool:
-            return self.proc is not None and self.proc.state() != QProcess.NotRunning
+            return (self.proc is not None and self.proc.state() != QProcess.NotRunning) or bool(running_larp_processes())
+
+        def _sync_external_session(self) -> None:
+            if self.proc is not None and self.proc.state() != QProcess.NotRunning or self._stopping:
+                return
+            running = bool(running_larp_processes())
+            if running == self._external_running:
+                return
+            self._external_running = running
+            self.play_btn.set_running(running)
+            self.setup_btn.setEnabled(not running)
+            self.repair_btn.setEnabled(not running)
+            self.status_lbl.setText("Game running" if running else "Game stopped")
+            if not running:
+                self._sync_setup_state()
+                self._refresh_save_summary()
 
         def _on_play_clicked(self) -> None:
             if self._is_running():
@@ -3390,17 +3432,27 @@ def run_gui() -> int:
 
         def _stop(self) -> None:
             self._launch_after_setup = False
-            if self._is_running() and self.proc is not None and not self._stopping:
-                self._stopping = True
-                self._stop_tree = process_tree(self.proc.processId())
-                if self._stop_tree:
-                    signal_process_tree(self._stop_tree, signal.SIGTERM)
-                else:
-                    self.proc.terminate()
-                self.status_lbl.setText("Stopping…")
-                self.play_btn.setEnabled(False)
-                self.log_view.appendPlainText("Stopping the game and its launcher processes…")
-                QTimer.singleShot(3000, self._finish_stop)
+            if self._stopping:
+                return
+            owned = self.proc is not None and self.proc.state() != QProcess.NotRunning
+            roots = [(self.proc.processId(), None)] if owned else running_larp_processes()
+            if not roots:
+                self._sync_external_session()
+                return
+            self._stopping = True
+            self._stop_tree = []
+            for pid, start in roots:
+                tree = process_tree(pid)
+                if tree and (start is None or tree[0][1] == start):
+                    self._stop_tree.extend(tree)
+            if self._stop_tree:
+                signal_process_tree(self._stop_tree, signal.SIGTERM)
+            elif owned:
+                self.proc.terminate()
+            self.status_lbl.setText("Stopping…")
+            self.play_btn.setEnabled(False)
+            self.log_view.appendPlainText("Stopping the game and its launcher processes…")
+            QTimer.singleShot(3000, self._finish_stop)
 
         def _finish_stop(self) -> None:
             signal_process_tree(self._stop_tree, signal.SIGKILL)
@@ -3410,8 +3462,11 @@ def run_gui() -> int:
                 code, self._stopped_exit_code = self._stopped_exit_code, None
                 self._on_finished(code)
                 self.status_lbl.setText("Stopped")
-            elif self._is_running() and self.proc is not None:
+            elif self.proc is not None and self.proc.state() != QProcess.NotRunning:
                 self.proc.kill()
+            else:
+                self.play_btn.setEnabled(True)
+                self._sync_external_session()
 
         def _on_output(self) -> None:
             if self.proc:
