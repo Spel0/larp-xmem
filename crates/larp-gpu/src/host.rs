@@ -19632,6 +19632,70 @@ impl Host {
         }
     }
 
+    /// A committed device-local `D3D12_HEAP_TYPE_GPU_UPLOAD` (ReBAR) buffer of
+    /// `size` bytes with `ALLOW_UNORDERED_ACCESS`, persistently mapped for CPU
+    /// writes. Returns `None` when the adapter does not support `GPU_UPLOAD`
+    /// heaps or refuses the allocation, so callers fall back to [`Self::uav_buffer`].
+    pub(crate) fn uav_buffer_gpu_upload(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        let ok = *SUPPORTED.get_or_init(|| {
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+            // SAFETY: plain feature support query into a struct of its size.
+            let asked = unsafe {
+                self.device.CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS16,
+                    (&raw mut options).cast(),
+                    size_of_val(&options) as u32,
+                )
+            };
+            asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+        });
+        if !ok {
+            return None;
+        }
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: valid committed GPU_UPLOAD buffer creation on live device.
+        let made = unsafe {
+            self.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut buffer,
+            )
+        };
+        let buffer = made.ok().and(buffer)?;
+        let empty = D3D12_RANGE { Begin: 0, End: 0 };
+        let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `buffer` is a live `D3D12_HEAP_TYPE_GPU_UPLOAD` buffer; empty read range for write-only map.
+        if unsafe { buffer.Map(0, Some(&empty), Some(&mut mapped)) }.is_err() || mapped.is_null() {
+            return None;
+        }
+        crate::made::at("card buffer (rebar)", size);
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(size, Ordering::Relaxed);
+        crate::hostmem::committed(pool, &heap, &buffer);
+        crate::residency::set_resource(&self.device, &buffer, crate::residency::Priority::Elevated);
+        note_buffer("unordered access (rebar)", &buffer, size);
+        Some((buffer, mapped.cast()))
+    }
+
     /// Title memory synchronized with enhanced barriers. Creating the buffer
     /// with an initial layout keeps copies and shader accesses in the same
     /// barrier model, including when a copy destination becomes a source in

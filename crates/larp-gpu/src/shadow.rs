@@ -2300,13 +2300,39 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+        let host = host()?;
+        // `LARP_REBAR_BUFOBJ`: back CPU-write/GPU-read buffer objects (`bufobj`)
+        // directly in ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` VRAM and write directly
+        // on the CPU in `owned_upload`, eliminating ~20 MB/frame of staging copies
+        // and cross-queue `copy_fence` stalls. Opt-in (`=1`) for A/B testing;
+        // promote to default or remove once verified.
+        static REBAR_BUFOBJ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let rebar = *REBAR_BUFOBJ.get_or_init(|| {
+            matches!(
+                std::env::var("LARP_REBAR_BUFOBJ").ok().as_deref().map(str::trim),
+                Some("1" | "on" | "true")
+            )
+        });
+        let (buffer, mapped) = if rebar
+            && let Some((b, ptr)) = host.uav_buffer_gpu_upload(crate::hostmem::Pool::Copies, size)
+        {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::info!(
+                    "buffer objects: direct ReBAR GPU_UPLOAD VRAM (LARP_REBAR_BUFOBJ=1); zero staging copies, zero copy-queue sync"
+                );
+            });
+            (b, ptr as usize)
+        } else {
+            (host.uav_buffer(crate::hostmem::Pool::Copies, size)?, 0)
+        };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
         let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
+        shadow.fed_mapped = mapped;
         shadow.uploaded = Some(object);
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
@@ -4001,6 +4027,36 @@ fn first_sends(
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    if shadow.fed_mapped != 0
+        && let Some(object) = &shadow.uploaded
+    {
+        // Direct ReBAR GPU_UPLOAD VRAM write (`LARP_REBAR_BUFOBJ=1`): bypass
+        // staging allocation, `OWNED_SENDS`, and `copy_queue` / `copy_fence`.
+        // SAFETY: `fed_mapped` is a persistently mapped `GPU_UPLOAD` buffer of
+        // at least `shadow.len` bytes alive for the lifetime of `shadow`.
+        let into = unsafe { std::slice::from_raw_parts_mut(shadow.fed_mapped as *mut u8, shadow.len as usize) };
+        let why = match why {
+            Upload::First => crate::bufobj::Sent::First,
+            Upload::Written | Upload::Readback => crate::bufobj::Sent::Close,
+        };
+        #[cfg(feature = "diagnostics")]
+        {
+            let mut beside = vec![0u8; shadow.len as usize];
+            if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                beside.fill(0);
+            }
+            into.copy_from_slice(&beside);
+            crate::bufobj::sent(object, why, &beside);
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            if !crate::host::read_title(shadow.start as *const u8, into) {
+                into.fill(0);
+            }
+            crate::bufobj::sent(object, why, into);
+        }
+        return;
+    }
     let mut made: Option<crate::staging::Made> = None;
     loop {
         let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
