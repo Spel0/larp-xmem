@@ -167,7 +167,7 @@ DOCKERFILE
     "$BUILDER_IMAGE" bash -lc "
       set -euo pipefail
       cd /src
-      xvfb-run -a env QT_QPA_PLATFORM=xcb python3 linux/launcher/tests/gui_regression.py
+      QT_QPA_PLATFORM=offscreen python3 linux/launcher/tests/gui_regression.py
       rm -f /out/${ASSET_NAME} /out/${ASSET_NAME}.sha256
       bash linux/appimage/build.sh
       /out/${ASSET_NAME} --selftest
