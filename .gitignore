@@ -10,6 +10,9 @@
 *.log
 *.cab
 *.msi
+*.AppImage
+*.AppImage.sha256
+/out/
 .xwin-cache/
 linux.env
 *.local.env
