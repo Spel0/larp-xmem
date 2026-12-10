@@ -254,6 +254,58 @@ impl PadState {
     }
 }
 
+/// The kind of device the player used last, for prompts that follow it
+/// (`LARP_PROMPTS=auto`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastInput {
+    /// A key, a mouse button or a mouse movement.
+    KeyboardMouse,
+    /// A host pad read through XInput or SDL, which do not say what it is.
+    Pad,
+    /// A DualSense or DualShock 4 read over native HID.
+    PlayStationPad,
+}
+
+/// [`LastInput`] as a number; 0 until anything is used.
+static LAST_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl LastInput {
+    const fn code(self) -> u8 {
+        match self {
+            Self::KeyboardMouse => 1,
+            Self::Pad => 2,
+            Self::PlayStationPad => 3,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::KeyboardMouse),
+            2 => Some(Self::Pad),
+            3 => Some(Self::PlayStationPad),
+            _ => None,
+        }
+    }
+}
+
+fn note_input(input: LastInput) {
+    LAST_INPUT.store(input.code(), Ordering::Relaxed);
+}
+
+/// The kind of device the player used last; `None` until any is used.
+pub fn last_input() -> Option<LastInput> {
+    LastInput::from_code(LAST_INPUT.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+#[test]
+fn each_last_device_kind_reads_back_and_nothing_used_reads_as_none() {
+    for input in [LastInput::Pad, LastInput::KeyboardMouse, LastInput::PlayStationPad] {
+        assert_eq!(LastInput::from_code(input.code()), Some(input));
+    }
+    assert_eq!(LastInput::from_code(0), None);
+}
+
 /// A pad of the host's (not the script, not the keyboard) has pressed
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1084,6 +1136,9 @@ impl State {
         if blocked {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
+        }
+        if !keys.is_empty() {
+            note_input(LastInput::KeyboardMouse);
         }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();

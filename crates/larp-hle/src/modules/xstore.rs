@@ -94,7 +94,8 @@ extern "system" fn associated_products_async(
     offline(block, "associated products")
 }
 
-/// The user owns no add-ons: an empty query.
+/// Offline entitled-products query is always empty; configured durables in
+/// `LARP_OWNED_DURABLES` apply only to `license_for_durables_async`.
 extern "system" fn entitled_products_async(
     _: This,
     _: Handle,
