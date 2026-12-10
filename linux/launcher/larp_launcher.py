@@ -1812,6 +1812,18 @@ def run_gui() -> int:
             for index in range(len(self.columns)):
                 self.grid.setColumnStretch(index, 1 if index < count else 0)
 
+    class ReleaseListWorker(QThread):
+        loaded = Signal(list)
+        failed = Signal(str)
+
+        def run(self) -> None:
+            try:
+                import updater
+
+                self.loaded.emit(updater.all_releases())
+            except Exception as exc:
+                self.failed.emit(str(exc))
+
     class UpdateCheckWorker(QThread):
         found = Signal(dict)
         failed = Signal(str)
@@ -1896,7 +1908,7 @@ def run_gui() -> int:
             self.nav_group = QButtonGroup(self)
             self.nav_group.setExclusive(True)
             self.stack = QStackedWidget()
-            for idx, name in enumerate(["PLAY", "SETTINGS", "LIVE OUTPUT"]):
+            for idx, name in enumerate(["PLAY", "SETTINGS", "LIVE OUTPUT", "UPDATES"]):
                 btn = QPushButton(name)
                 btn.setObjectName("nav")
                 btn.setCheckable(True)
@@ -2457,6 +2469,41 @@ def run_gui() -> int:
             output_layout.addLayout(output_actions)
             self.stack.addWidget(output)
 
+            updates_scroll = QScrollArea()
+            updates_scroll.setWidgetResizable(True)
+            updates_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            updates_page = QWidget()
+            updates_page.setObjectName("page")
+            uv = QVBoxLayout(updates_page)
+            uv.setContentsMargins(24, 22, 24, 24)
+            uv.setSpacing(12)
+            uv.addWidget(label("Updates & Versions", "h1"))
+            appimage_mode = bool(os.environ.get("APPIMAGE"))
+            mode_note = (
+                f"Installed version: {self.version}  •  Running as AppImage (in-app updates enabled)."
+                if appimage_mode
+                else f"Installed version: {self.version}  •  Running from source (download AppImage to switch versions in-app)."
+            )
+            uv.addWidget(label(mode_note, "sub"))
+            upd_bar = QHBoxLayout()
+            self.updates_status_lbl = label("Loading available versions…", "sub")
+            self.updates_refresh_btn = QPushButton("Check for Updates")
+            self.updates_refresh_btn.setObjectName("ghost")
+            self.updates_refresh_btn.clicked.connect(self._load_releases)
+            upd_bar.addWidget(self.updates_status_lbl, 1)
+            upd_bar.addWidget(self.updates_refresh_btn)
+            uv.addLayout(upd_bar)
+            self.updates_list_box = QWidget()
+            self.updates_list_layout = QVBoxLayout(self.updates_list_box)
+            self.updates_list_layout.setContentsMargins(0, 4, 0, 0)
+            self.updates_list_layout.setSpacing(10)
+            uv.addWidget(self.updates_list_box)
+            uv.addStretch(1)
+            updates_scroll.setWidget(updates_page)
+            self.stack.addWidget(updates_scroll)
+            self._releases_loaded = False
+            self._release_action_btns: list[QPushButton] = []
+
             footer = QFrame()
             footer.setObjectName("footer")
             footer_layout = QVBoxLayout(footer)
@@ -2526,12 +2573,136 @@ def run_gui() -> int:
             self.status_lbl.setText(f"Restored larp-xmem defaults  •  Backup: {CONFIG_PATH.name}.bak")
 
         def _check_updates(self) -> None:
+            self._load_releases()
             if not os.environ.get("APPIMAGE") or self.version in ("", "dev"):
                 return
             self._upd_check = UpdateCheckWorker(self.version)
             self._upd_check.found.connect(self._on_update_found)
             self._upd_check.failed.connect(self._on_update_check_failed)
             self._upd_check.start()
+
+        def _load_releases(self) -> None:
+            if hasattr(self, "_rel_worker") and self._rel_worker is not None and self._rel_worker.isRunning():
+                return
+            self.updates_refresh_btn.setEnabled(False)
+            self.updates_status_lbl.setText("Fetching releases from Cloudflare R2…")
+            self._rel_worker = ReleaseListWorker()
+            self._rel_worker.loaded.connect(self._on_releases_loaded)
+            self._rel_worker.failed.connect(self._on_releases_failed)
+            self._rel_worker.start()
+
+        def _on_releases_failed(self, err: str) -> None:
+            self.updates_refresh_btn.setEnabled(True)
+            self.updates_status_lbl.setText(f"Could not load releases: {err}")
+
+        def _clear_releases_list(self) -> None:
+            self._release_action_btns.clear()
+            while self.updates_list_layout.count():
+                item = self.updates_list_layout.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+
+        def _on_releases_loaded(self, releases: list[dict[str, str]]) -> None:
+            import updater
+
+            self._releases_loaded = True
+            self.updates_refresh_btn.setEnabled(True)
+            self._clear_releases_list()
+            if not releases:
+                self.updates_status_lbl.setText("No published releases found.")
+                return
+            latest_ver = releases[0]["version"]
+            if updater.is_newer(self.version, latest_ver):
+                self.updates_status_lbl.setText(f"Update available: {latest_ver}  •  {len(releases)} versions listed")
+                if self.stack.currentIndex() != 3:
+                    btn = self.nav_group.button(3)
+                    if btn:
+                        btn.setText("UPDATES •")
+            else:
+                self.updates_status_lbl.setText(f"Up to date ({latest_ver})  •  {len(releases)} versions available")
+            for idx, rel in enumerate(releases):
+                card = self._make_release_card(rel, is_latest=(idx == 0), expanded=(idx == 0))
+                self.updates_list_layout.addWidget(card)
+
+        def _make_release_card(self, rel: dict[str, str], is_latest: bool, expanded: bool) -> QFrame:
+            import updater
+
+            ver = rel["version"]
+            notes = rel.get("notes") or "No changelog available."
+            is_installed = self.version == ver
+            is_newer = updater.is_newer(self.version, ver)
+            is_older = updater.is_older(self.version, ver)
+            appimage = os.environ.get("APPIMAGE", "")
+
+            card = QFrame()
+            card.setObjectName("card")
+            cv = QVBoxLayout(card)
+            cv.setContentsMargins(16, 12, 16, 12)
+            cv.setSpacing(8)
+
+            hdr = QHBoxLayout()
+            hdr.setSpacing(10)
+            toggle_btn = QPushButton("▾" if expanded else "▸")
+            toggle_btn.setObjectName("ghost")
+            toggle_btn.setFixedWidth(34)
+            toggle_btn.setToolTip("Show or hide changelog")
+            title_lbl = label(f"freaky-larp {ver}", "title")
+            badges: list[str] = []
+            if is_latest:
+                badges.append("LATEST")
+            if is_installed:
+                badges.append("INSTALLED")
+            elif is_older:
+                badges.append("OLDER")
+            badge_lbl = label("  •  ".join(badges), "sub")
+
+            action_btn = QPushButton()
+            action_btn.setObjectName("ghost")
+            if is_installed:
+                action_btn.setText("Installed")
+                action_btn.setEnabled(False)
+            elif is_newer:
+                action_btn.setText(f"Update to {ver}")
+                action_btn.setEnabled(bool(appimage))
+                if not appimage:
+                    action_btn.setToolTip("Run the AppImage to install updates in-app.")
+                action_btn.clicked.connect(lambda _c=False, r=rel: self._install_release(r, downgrade=False))
+            else:
+                action_btn.setText(f"Switch to {ver}…")
+                action_btn.setEnabled(bool(appimage))
+                if not appimage:
+                    action_btn.setToolTip("Run the AppImage to switch versions in-app.")
+                else:
+                    action_btn.setToolTip("Not recommended: older builds may lack fixes or cache/save compatibility.")
+                action_btn.clicked.connect(lambda _c=False, r=rel: self._install_release(r, downgrade=True))
+            if not is_installed and appimage:
+                self._release_action_btns.append(action_btn)
+
+            hdr.addWidget(toggle_btn)
+            hdr.addWidget(title_lbl)
+            hdr.addWidget(badge_lbl, 1)
+            hdr.addWidget(action_btn)
+            cv.addLayout(hdr)
+
+            body = QLabel(notes)
+            body.setWordWrap(True)
+            body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            body.setStyleSheet(
+                "color: #d4d8e4; background: rgba(10, 12, 18, 130); "
+                "border: 1px solid rgba(255, 255, 255, 18); border-radius: 8px; "
+                "padding: 10px 12px; font-size: 12px;"
+            )
+            body.setVisible(expanded)
+            cv.addWidget(body)
+
+            def _toggle() -> None:
+                vis = not body.isVisible()
+                body.setVisible(vis)
+                toggle_btn.setText("▾" if vis else "▸")
+
+            toggle_btn.clicked.connect(_toggle)
+            return card
 
         def _on_update_check_failed(self, err: str) -> None:
             self.status_lbl.setText(f"Update check failed: {err}")
@@ -2543,14 +2714,38 @@ def run_gui() -> int:
             self.status_lbl.setText(f"Update {rel['version']} available")
 
         def _install_update(self) -> None:
+            if self._pending_update:
+                self._install_release(self._pending_update, downgrade=False)
+
+        def _install_release(self, rel: dict[str, str], downgrade: bool = False) -> None:
             appimage = os.environ.get("APPIMAGE", "")
-            if not self._pending_update or not appimage:
+            if not appimage:
+                QMessageBox.information(self, "AppImage Required", "In-app version switching is only available when running the AppImage.")
                 return
+            if self._is_running():
+                QMessageBox.warning(self, "Game Running", "Stop the game before switching launcher versions.")
+                return
+            ver = rel["version"]
+            if downgrade:
+                reply = QMessageBox.warning(
+                    self,
+                    f"Switch to Older Version ({ver})?",
+                    f"Switching to an older version ({ver}) is NOT recommended.\n\n"
+                    "Older builds may be missing stability fixes, VRAM leak fixes, or shader/save compatibility updates.\n\n"
+                    f"Are you sure you want to replace your current AppImage ({self.version}) with {ver}?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if reply != QMessageBox.Yes:
+                    return
             self.update_btn.setEnabled(False)
             self.play_btn.setEnabled(False)
+            self.updates_refresh_btn.setEnabled(False)
+            for b in self._release_action_btns:
+                b.setEnabled(False)
             self.progress.setVisible(True)
-            self.status_lbl.setText(f"Downloading {self._pending_update['version']}…")
-            self._upd_install = UpdateInstallWorker(self._pending_update, appimage)
+            self.status_lbl.setText(f"Downloading {ver}…")
+            self._upd_install = UpdateInstallWorker(rel, appimage)
             self._upd_install.done.connect(self._on_update_done)
             self._upd_install.failed.connect(self._on_update_failed)
             self._upd_install.start()
@@ -2558,14 +2753,20 @@ def run_gui() -> int:
         def _on_update_done(self, ver: str) -> None:
             self.progress.setVisible(False)
             self.play_btn.setEnabled(True)
+            self.updates_refresh_btn.setEnabled(True)
             self.update_btn.setVisible(False)
-            self.status_lbl.setText(f"Updated to {ver} — restart launcher to use the new version.")
-            QMessageBox.information(self, "Update installed", f"larp-xmem {ver} was verified and installed.\n\nRestart the AppImage to launch the new version.")
+            for b in self._release_action_btns:
+                b.setEnabled(True)
+            self.status_lbl.setText(f"Installed {ver} — restart launcher to use the new version.")
+            QMessageBox.information(self, "Version installed", f"freaky-larp {ver} was verified and installed.\n\nRestart the AppImage to launch {ver}.")
 
         def _on_update_failed(self, err: str) -> None:
             self.progress.setVisible(False)
             self.play_btn.setEnabled(True)
+            self.updates_refresh_btn.setEnabled(True)
             self.update_btn.setEnabled(True)
+            for b in self._release_action_btns:
+                b.setEnabled(True)
             self.status_lbl.setText(f"Update failed: {err}")
 
         def _sync_contextual_visibility(self) -> None:
@@ -2755,6 +2956,10 @@ def run_gui() -> int:
                 button.setChecked(True)
                 if idx == 2:
                     button.setText("LIVE OUTPUT")
+                elif idx == 3:
+                    button.setText("UPDATES")
+                    if not getattr(self, "_releases_loaded", False):
+                        self._load_releases()
             self.bg.set_dim(0.0 if idx == 0 else 0.65)
 
         def _sync_chips(self) -> None:
