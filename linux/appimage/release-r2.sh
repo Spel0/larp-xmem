@@ -33,7 +33,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ./linux/appimage/release-r2.sh [--build-exe] <version> [path/to/LarpXmem-x86_64.AppImage]
+  ./linux/appimage/release-r2.sh [--build-exe] [--rebuild-image] <version> [path/to/LarpXmem-x86_64.AppImage]
 
 Examples:
   ./linux/appimage/release-r2.sh 2.0.1
@@ -44,10 +44,15 @@ EOF
 }
 
 BUILD_EXE=0
+REBUILD_IMAGE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --build-exe)
       BUILD_EXE=1
+      shift
+      ;;
+    --rebuild-image)
+      REBUILD_IMAGE=1
       shift
       ;;
     -h|--help)
@@ -114,7 +119,7 @@ else
 
   CACHE_DIR="$REPO_ROOT/.ci-cache"
   OUT_DIR="$REPO_ROOT/out"
-  mkdir -p "$CACHE_DIR" "$OUT_DIR"
+  mkdir -p "$CACHE_DIR/pyinstaller" "$OUT_DIR"
 
   APPIMAGETOOL="$CACHE_DIR/appimagetool"
   if [[ ! -x "$APPIMAGETOOL" ]]; then
@@ -130,7 +135,7 @@ else
   printf '{}\n' > "$DOCKER_CFG/config.json"
   export DOCKER_CONFIG="$DOCKER_CFG"
 
-  if ! docker --context "$DOCKER_CONTEXT" image inspect "$BUILDER_IMAGE" >/dev/null 2>&1; then
+  if [[ "$REBUILD_IMAGE" -eq 1 ]] || ! docker --context "$DOCKER_CONTEXT" image inspect "$BUILDER_IMAGE" >/dev/null 2>&1; then
     echo "==> Building cached Ubuntu 22.04 AppImage builder image ($BUILDER_IMAGE)"
     docker --context "$DOCKER_CONTEXT" build -t "$BUILDER_IMAGE" - <<'DOCKERFILE'
 FROM ubuntu:22.04
@@ -153,8 +158,9 @@ DOCKERFILE
   docker --context "$DOCKER_CONTEXT" run --rm \
     -v "$REPO_ROOT:/src:ro" \
     -v "$OUT_DIR:/out" \
-    -v "$CACHE_DIR:/cache:ro" \
+    -v "$CACHE_DIR:/cache" \
     -e APPIMAGETOOL=/cache/appimagetool \
+    -e PYINSTALLER_CONFIG_DIR=/cache/pyinstaller \
     -e OUTPUT_DIR=/out \
     -e LARP_VERSION="$VERSION" \
     -e APPIMAGE_EXTRACT_AND_RUN=1 \
@@ -165,7 +171,7 @@ DOCKERFILE
       rm -f /out/${ASSET_NAME} /out/${ASSET_NAME}.sha256
       bash linux/appimage/build.sh
       /out/${ASSET_NAME} --selftest
-      chown -R ${UID_GID} /out
+      chown -R ${UID_GID} /out /cache/pyinstaller
     "
 
   APPIMAGE="$OUT_DIR/$ASSET_NAME"
