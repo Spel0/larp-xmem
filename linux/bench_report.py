@@ -94,6 +94,8 @@ class Summary:
     med_ms: float
     p95_ms: float
     p99_ms: float
+    low_1_fps: float
+    low_01_fps: float
     delta_med_ms: float
     delta_p95_ms: float
     delta_max_ms: float
@@ -241,13 +243,27 @@ def parse_log(path: Path, min_draws: int) -> Summary:
     duration_min = max((total_ms / 1000.0) / 60.0, 1e-6)
     vram_slope = (vram_end - vram_start) / duration_min
 
+    med_ms = statistics.median(w.median_ms for w in ingame)
+    p95_ms = statistics.median(w.p95_ms for w in ingame)
+    p99_ms = statistics.median(w.p99_ms for w in ingame)
+    # 1% low from median 99th-percentile frametime; 0.1% low from 95th-percentile
+    # of per-window longest frametimes (each window is ~120-150 frames, so its
+    # max is ~99.3rd percentile and top-of-windows approximates 99.9th).
+    longest_sorted = sorted(w.longest_ms for w in ingame)
+    p999_idx = min(len(longest_sorted) - 1, int(0.95 * (len(longest_sorted) - 1)))
+    p999_ms = longest_sorted[p999_idx]
+    low_1_fps = (1000.0 / p99_ms) if p99_ms > 0 else 0.0
+    low_01_fps = (1000.0 / p999_ms) if p999_ms > 0 else 0.0
+
     return Summary(
         windows=len(ingame),
         total_frames=total_frames,
         avg_fps=avg_fps,
-        med_ms=statistics.median(w.median_ms for w in ingame),
-        p95_ms=statistics.median(w.p95_ms for w in ingame),
-        p99_ms=statistics.median(w.p99_ms for w in ingame),
+        med_ms=med_ms,
+        p95_ms=p95_ms,
+        p99_ms=p99_ms,
+        low_1_fps=low_1_fps,
+        low_01_fps=low_01_fps,
         delta_med_ms=statistics.median(w.delta_med_ms for w in ingame),
         delta_p95_ms=statistics.median(w.delta_p95_ms for w in ingame),
         delta_max_ms=max(w.delta_max_ms for w in ingame),
@@ -425,7 +441,10 @@ def main() -> int:
     print(f"=== freaky-larp bench ({rev}) | {s.windows} in-game windows, {s.total_frames} frames ===")
     print(f"Config    : {res} | upscaler={up} | fg={fg} | subrender={s.subrender_workers}")
     print(f"PSOs      : compiled={s.pso_compiled}, manifest_skipped={s.pso_skipped}")
-    print(f"FPS / ms  : {s.avg_fps:.2f} fps avg | med {s.med_ms:.1f} ms | p95 {s.p95_ms:.1f} ms | p99 {s.p99_ms:.1f} ms")
+    print(
+        f"FPS / ms  : {s.avg_fps:.2f} fps avg | 1% low {s.low_1_fps:.1f} fps | 0.1% low {s.low_01_fps:.1f} fps | "
+        f"med {s.med_ms:.1f} ms | p95 {s.p95_ms:.1f} ms | p99 {s.p99_ms:.1f} ms"
+    )
     print(
         f"Stutter   : delta med {s.delta_med_ms:.2f} ms | delta p95 {s.delta_p95_ms:.1f} ms | "
         f"delta max {s.delta_max_ms:.1f} ms | longest {s.longest_max_ms:.1f} ms | "
