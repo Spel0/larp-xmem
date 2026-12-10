@@ -16,11 +16,14 @@ import codecs
 import math
 import os
 import re
+import shutil
 import signal
 import shlex
 import sys
 import time
+import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -924,6 +927,155 @@ def signal_process_tree(tree: list[tuple[int, int]], sig: int) -> int:
     return sent
 
 
+SAVE_FOLDERS = ("saves", "storage")
+DEFAULT_TITLE_ID = "7952987A"
+
+
+def resolve_save_root(larp_home: str | Path) -> Path:
+    data_dir = Path(larp_home).expanduser() / "data"
+    preferred = data_dir / DEFAULT_TITLE_ID
+    if preferred.is_dir():
+        return preferred
+    if data_dir.is_dir():
+        for child in sorted(data_dir.iterdir()):
+            if child.is_dir() and child.name != "screenshots":
+                if any((child / sub).is_dir() for sub in SAVE_FOLDERS):
+                    return child
+    return preferred
+
+
+def save_summary(save_root: Path) -> tuple[int, int]:
+    files = 0
+    total_bytes = 0
+    for sub in SAVE_FOLDERS:
+        folder = save_root / sub
+        if not folder.is_dir():
+            continue
+        for item in folder.rglob("*"):
+            if item.is_file():
+                files += 1
+                try:
+                    total_bytes += item.stat().st_size
+                except OSError:
+                    pass
+    return files, total_bytes
+
+
+def format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.2f} MB"
+
+
+def backup_saves_to_zip(save_root: Path, zip_path: Path) -> int:
+    entries: list[tuple[Path, str]] = []
+    for sub in SAVE_FOLDERS:
+        folder = save_root / sub
+        if not folder.is_dir():
+            continue
+        for item in sorted(folder.rglob("*")):
+            if item.is_file():
+                rel = item.relative_to(save_root).as_posix()
+                entries.append((item, rel))
+    if not entries:
+        raise FileNotFoundError(f"No save files found in {save_root}")
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for src, arcname in entries:
+            zf.write(src, arcname)
+    return len(entries)
+
+
+def _normalize_save_arcname(name: str) -> Path | None:
+    parts = [p for p in name.replace("\\", "/").split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return None
+    for idx, part in enumerate(parts):
+        low = part.lower()
+        if low in SAVE_FOLDERS:
+            tail = [low, *parts[idx + 1 :]]
+            if len(tail) < 2:
+                return None
+            return Path(*tail)
+    return None
+
+
+def import_saves_from_zip(zip_path: Path, save_root: Path) -> int:
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        mapped: list[tuple[zipfile.ZipInfo, Path]] = []
+        touched_roots: set[str] = set()
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = _normalize_save_arcname(info.filename)
+            if rel is None:
+                continue
+            mapped.append((info, rel))
+            touched_roots.add(rel.parts[0])
+        if not mapped:
+            raise ValueError("Archive does not contain any 'saves/' or 'storage/' files.")
+        save_root.mkdir(parents=True, exist_ok=True)
+        for sub in touched_roots:
+            dst = save_root / sub
+            if dst.exists():
+                shutil.rmtree(dst)
+        root_resolved = save_root.resolve()
+        for info, rel in mapped:
+            target = (save_root / rel).resolve()
+            if root_resolved not in target.parents:
+                raise ValueError(f"Unsafe path in archive: {info.filename}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src_f, target.open("wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+        return len(mapped)
+
+
+def import_saves_from_dir(src_dir: Path, save_root: Path) -> int:
+    src_dir = src_dir.resolve()
+    pairs: list[tuple[Path, str]] = []
+    if src_dir.name.lower() in SAVE_FOLDERS:
+        pairs.append((src_dir, src_dir.name.lower()))
+    else:
+        for sub in SAVE_FOLDERS:
+            cand = src_dir / sub
+            if cand.is_dir():
+                pairs.append((cand, sub))
+        if not pairs:
+            for child in sorted(src_dir.iterdir()):
+                if child.is_dir():
+                    sub_pairs = [(child / sub, sub) for sub in SAVE_FOLDERS if (child / sub).is_dir()]
+                    if sub_pairs:
+                        pairs.extend(sub_pairs)
+                        break
+    if not pairs:
+        raise ValueError("Selected folder does not contain 'saves' or 'storage' directories.")
+    save_root.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for src_sub, sub_name in pairs:
+        dst_sub = (save_root / sub_name).resolve()
+        if src_sub.resolve() == dst_sub:
+            copied += sum(1 for p in dst_sub.rglob("*") if p.is_file())
+            continue
+        if dst_sub.exists():
+            shutil.rmtree(dst_sub)
+        shutil.copytree(src_sub, dst_sub)
+        copied += sum(1 for p in dst_sub.rglob("*") if p.is_file())
+    if copied == 0:
+        raise ValueError("Selected save folders are empty.")
+    return copied
+
+
+def delete_saves(save_root: Path) -> int:
+    files, _ = save_summary(save_root)
+    for sub in SAVE_FOLDERS:
+        folder = save_root / sub
+        if folder.is_dir():
+            shutil.rmtree(folder)
+    return files
+
+
 def run_selftest() -> int:
     import tempfile
     import updater
@@ -993,6 +1145,27 @@ def run_selftest() -> int:
         assert env["LARP_GAME_PERFORMANCE"] == "1"
         assert env["LARP_GAMESCOPE"] == "1"
         assert env["LARP_GAMESCOPE_ARGS"] == "-W 2560 -H 1440"
+        # Save manager round-trip: backup -> delete -> import zip -> import dir (never touches settings.ini)
+        save_root = resolve_save_root(td)
+        (save_root / "saves" / "slot1").mkdir(parents=True, exist_ok=True)
+        (save_root / "storage").mkdir(parents=True, exist_ok=True)
+        (save_root / "saves" / "slot1" / "save.bin").write_bytes(b"abc123")
+        (save_root / "storage" / "meta.bin").write_bytes(b"xyz")
+        (save_root / "settings.ini").write_text("vignette=0\n", encoding="utf-8")
+        assert save_summary(save_root) == (2, 9)
+        backup_zip = Path(td) / "backup.zip"
+        assert backup_saves_to_zip(save_root, backup_zip) == 2
+        assert delete_saves(save_root) == 2
+        assert save_summary(save_root) == (0, 0)
+        assert (save_root / "settings.ini").read_text(encoding="utf-8") == "vignette=0\n"
+        assert import_saves_from_zip(backup_zip, save_root) == 2
+        assert save_summary(save_root) == (2, 9)
+        assert (save_root / "saves" / "slot1" / "save.bin").read_bytes() == b"abc123"
+        src_copy = Path(td) / "import_src" / "7952987A" / "saves" / "slot2"
+        src_copy.mkdir(parents=True, exist_ok=True)
+        (src_copy / "new.bin").write_bytes(b"hello")
+        assert import_saves_from_dir(Path(td) / "import_src", save_root) == 1
+        assert (save_root / "saves" / "slot2" / "new.bin").read_bytes() == b"hello"
         assert env["LARP_RADV_TRANSFER_QUEUE"] == "0"
         assert env["LARP_WAIT_SPIN_US"] == "50"
         assert env["LARP_PIPELINE_WAIT_MS"] == "8"
@@ -2135,6 +2308,42 @@ def run_gui() -> int:
             ph.addWidget(proton_browse)
             p_paths.add("Proton Build", "GE-Proton recommended (auto-selected when found); pick any build or Custom…", proton_wrap, stacked=True)
 
+            p_saves = group(lv, "Save Data")
+            saves_wrap = QWidget()
+            sh = QHBoxLayout(saves_wrap)
+            sh.setContentsMargins(0, 0, 0, 0)
+            sh.setSpacing(8)
+            self.save_backup_btn = QPushButton("Backup (.zip)…")
+            self.save_backup_btn.setObjectName("ghost")
+            self.save_backup_btn.setToolTip("Archive saves/ and storage/ to a .zip file in a folder you choose.")
+            self.save_backup_btn.clicked.connect(self._backup_saves)
+            self.save_import_zip_btn = QPushButton("Import .zip…")
+            self.save_import_zip_btn.setObjectName("ghost")
+            self.save_import_zip_btn.setToolTip("Import saves/ and storage/ from a backup .zip (keeps settings.ini untouched).")
+            self.save_import_zip_btn.clicked.connect(self._import_saves_zip)
+            self.save_import_dir_btn = QPushButton("Import Folder…")
+            self.save_import_dir_btn.setObjectName("ghost")
+            self.save_import_dir_btn.setToolTip("Import saves/ and storage/ from an existing folder (keeps settings.ini untouched).")
+            self.save_import_dir_btn.clicked.connect(self._import_saves_dir)
+            self.save_delete_btn = QPushButton("Delete…")
+            self.save_delete_btn.setObjectName("ghost")
+            self.save_delete_btn.setToolTip("Delete saves/ and storage/ after confirmation (keeps settings.ini untouched).")
+            self.save_delete_btn.clicked.connect(self._delete_saves)
+            sh.addWidget(self.save_backup_btn)
+            sh.addWidget(self.save_import_zip_btn)
+            sh.addWidget(self.save_import_dir_btn)
+            sh.addWidget(self.save_delete_btn)
+            sh.addStretch(1)
+            self.save_info_lbl = label("", "sub")
+            self.save_info_lbl.setWordWrap(True)
+            saves_box = QWidget()
+            sv = QVBoxLayout(saves_box)
+            sv.setContentsMargins(0, 0, 0, 0)
+            sv.setSpacing(6)
+            sv.addWidget(self.save_info_lbl)
+            sv.addWidget(saves_wrap)
+            p_saves.add("Save Files", "Backup, import, or delete your saves/ and storage/ folders (settings.ini is never overwritten).", saves_box, stacked=True)
+
             # System wrappers (only shown for tools detected on PATH)
             import shutil
 
@@ -2258,6 +2467,7 @@ def run_gui() -> int:
             self._pending_update: dict[str, str] | None = None
             self._sync_chips()
             self._sync_setup_state()
+            self._refresh_save_summary()
             self._sync_steam_btn()
             self._check_updates()
             QTimer.singleShot(200, self._check_non_default_settings)
@@ -2511,6 +2721,7 @@ def run_gui() -> int:
 
         def _on_home_changed(self, _text: str) -> None:
             self._sync_setup_state()
+            self._refresh_save_summary()
             if getattr(self, "_ready_for_autosave", False):
                 values = read_title_settings(self.home_edit.text().strip() or self.cfg.larp_home)
                 for key, control in self.rt_sliders.items():
@@ -2591,6 +2802,134 @@ def run_gui() -> int:
             path, _ = QFileDialog.getOpenFileName(self, "Select Game Executable", "", "Executables (*.exe);;All Files (*)")
             if path:
                 self.game_edit.setText(path)
+
+        def _save_root(self) -> Path:
+            home = self.home_edit.text().strip() or self.cfg.larp_home
+            return resolve_save_root(home)
+
+        def _refresh_save_summary(self) -> None:
+            root = self._save_root()
+            count, total_bytes = save_summary(root)
+            if count > 0:
+                self.save_info_lbl.setText(f"{count} files ({format_bytes(total_bytes)}) in {root}")
+            else:
+                self.save_info_lbl.setText(f"No save files yet in {root}")
+            self.save_backup_btn.setEnabled(count > 0)
+            self.save_delete_btn.setEnabled(count > 0)
+
+        def _guard_saves_while_running(self) -> bool:
+            if self._is_running():
+                QMessageBox.warning(self, "Game Running", "Stop the game before modifying save files.")
+                return True
+            return False
+
+        def _backup_saves(self) -> None:
+            if self._guard_saves_while_running():
+                return
+            root = self._save_root()
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            default_name = str(Path.home() / f"freaky-larp-saves-{stamp}.zip")
+            dest, _ = QFileDialog.getSaveFileName(
+                self, "Backup Save Files to Zip", default_name, "Zip Archives (*.zip);;All Files (*)"
+            )
+            if not dest:
+                return
+            dest_path = Path(dest)
+            if dest_path.suffix.lower() != ".zip":
+                dest_path = dest_path.with_suffix(".zip")
+            try:
+                count = backup_saves_to_zip(root, dest_path)
+            except Exception as exc:
+                QMessageBox.critical(self, "Backup Failed", str(exc))
+                return
+            self.status_lbl.setText(f"Backed up {count} save files to {dest_path.name}")
+            QMessageBox.information(self, "Backup Complete", f"Backed up {count} save files to:\n{dest_path}")
+
+        def _import_saves_zip(self) -> None:
+            if self._guard_saves_while_running():
+                return
+            src, _ = QFileDialog.getOpenFileName(
+                self, "Import Save Files from Zip", str(Path.home()), "Zip Archives (*.zip);;All Files (*)"
+            )
+            if not src:
+                return
+            root = self._save_root()
+            existing, _ = save_summary(root)
+            if existing > 0:
+                reply = QMessageBox.question(
+                    self,
+                    "Replace Existing Saves?",
+                    f"Import saves from {Path(src).name} into:\n{root}\n\n"
+                    f"Existing save files ({existing}) in replaced folders will be overwritten (settings.ini is kept).",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if reply != QMessageBox.Yes:
+                    return
+            try:
+                count = import_saves_from_zip(Path(src), root)
+            except Exception as exc:
+                QMessageBox.critical(self, "Import Failed", str(exc))
+                return
+            self._refresh_save_summary()
+            self.status_lbl.setText(f"Imported {count} save files from {Path(src).name}")
+            QMessageBox.information(self, "Import Complete", f"Imported {count} save files into:\n{root}")
+
+        def _import_saves_dir(self) -> None:
+            if self._guard_saves_while_running():
+                return
+            folder = QFileDialog.getExistingDirectory(
+                self, "Select Folder Containing saves / storage", str(Path.home())
+            )
+            if not folder:
+                return
+            root = self._save_root()
+            existing, _ = save_summary(root)
+            if existing > 0:
+                reply = QMessageBox.question(
+                    self,
+                    "Replace Existing Saves?",
+                    f"Import saves from:\n{folder}\ninto:\n{root}\n\n"
+                    f"Existing save files ({existing}) in replaced folders will be overwritten (settings.ini is kept).",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if reply != QMessageBox.Yes:
+                    return
+            try:
+                count = import_saves_from_dir(Path(folder), root)
+            except Exception as exc:
+                QMessageBox.critical(self, "Import Failed", str(exc))
+                return
+            self._refresh_save_summary()
+            self.status_lbl.setText(f"Imported {count} save files")
+            QMessageBox.information(self, "Import Complete", f"Imported {count} save files into:\n{root}")
+
+        def _delete_saves(self) -> None:
+            if self._guard_saves_while_running():
+                return
+            root = self._save_root()
+            count, total_bytes = save_summary(root)
+            if count == 0:
+                self._refresh_save_summary()
+                return
+            reply = QMessageBox.warning(
+                self,
+                "Delete Save Files?",
+                f"Permanently delete {count} save files ({format_bytes(total_bytes)}) from:\n{root}\n\n"
+                "Your settings.ini will be kept. Consider backing up to a .zip first.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return
+            try:
+                removed = delete_saves(root)
+            except Exception as exc:
+                QMessageBox.critical(self, "Delete Failed", str(exc))
+                return
+            self._refresh_save_summary()
+            self.status_lbl.setText(f"Deleted {removed} save files")
 
         def _collect_cfg(self) -> LauncherConfig:
             self.cfg.game_exe = self.game_edit.text().strip()
@@ -2770,6 +3109,7 @@ def run_gui() -> int:
             self.setup_btn.setEnabled(True)
             self.repair_btn.setEnabled(True)
             self._sync_setup_state()
+            self._refresh_save_summary()
             if code != 0:
                 self.status_lbl.setText(f"Exited with code {code} — see Live Output for details")
 
