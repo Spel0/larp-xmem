@@ -57,6 +57,27 @@ FRAME_CAPS = [
 ]
 TEX_DETAILS = ["full", "1 level down", "2 levels down"]
 STREAM_BUDGETS = ["auto", "4096", "6144", "8192", "10240"]
+# Xbox Store durable add-ons the title asks larp's offline store about; a
+# checked one is reported as owned through LARP_OWNED_DURABLES.
+DLC_ADDONS = [
+    ("Ultimate Edition Upgrade", "9PN4LLBR8RCH"),
+    ("Vice City Pack", "9PLVSSH8849X"),
+]
+
+
+def parse_owned_durables(raw: str) -> list[str]:
+    """Mirror of larp's xstore parser: comma/space-separated alphanumeric IDs."""
+    s = raw.strip()
+    if s.lower() in ("", "none", "off", "false", "0"):
+        return []
+    out: list[str] = []
+    for tok in s.replace(",", " ").split():
+        tok = tok.upper()
+        if tok.isascii() and tok.isalnum() and tok not in out:
+            out.append(tok)
+    return out
+
+
 PROMPT_STYLES = [
     ("Auto-detect", "auto"),
     ("Keyboard & Mouse", "keys"),
@@ -596,6 +617,7 @@ class LauncherConfig:
     texture_detail: str = "full"
     stream_budget: str = "auto"
     prompts: str = "auto"
+    owned_durables: list[str] = field(default_factory=list)
     mangohud: bool = False
     gamemode: bool = False
     game_performance: bool = False
@@ -700,6 +722,7 @@ class LauncherConfig:
         cfg.texture_detail = raw.pop("LARP_TEXTURE_DETAIL", "") or "full"
         cfg.stream_budget = raw.pop("LARP_STREAM_BUDGET", "") or "auto"
         cfg.prompts = raw.pop("LARP_PROMPTS", "") or "auto"
+        cfg.owned_durables = parse_owned_durables(raw.pop("LARP_OWNED_DURABLES", ""))
         cfg.mangohud = raw.pop("LARP_MANGOHUD", "") == "1"
         cfg.gamemode = raw.pop("LARP_GAMEMODE", "") == "1"
         cfg.game_performance = raw.pop("LARP_GAME_PERFORMANCE", "") == "1"
@@ -782,6 +805,10 @@ class LauncherConfig:
             env["LARP_PROMPTS"] = self.prompts
         else:
             env.pop("LARP_PROMPTS", None)
+        if self.owned_durables:
+            env["LARP_OWNED_DURABLES"] = ",".join(self.owned_durables)
+        else:
+            env.pop("LARP_OWNED_DURABLES", None)
         for flag, key in (
             (self.mangohud, "LARP_MANGOHUD"),
             (self.gamemode, "LARP_GAMEMODE"),
@@ -1121,6 +1148,7 @@ def run_selftest() -> int:
             stream_budget="6144",
             texture_detail="1 level down",
             prompts="playstation",
+            owned_durables=["9PN4LLBR8RCH", "9PLVSSH8849X"],
             fsr_fg_version="3.1",
             mangohud=True,
             gamemode=True,
@@ -1142,6 +1170,9 @@ def run_selftest() -> int:
         assert loaded.stream_budget == "6144"
         assert loaded.texture_detail == "1 level down"
         assert loaded.prompts == "playstation"
+        assert loaded.owned_durables == ["9PN4LLBR8RCH", "9PLVSSH8849X"]
+        assert parse_owned_durables(" 9pn4llbr8rch  bad;id,9PN4LLBR8RCH ") == ["9PN4LLBR8RCH"]
+        assert parse_owned_durables("none") == []
         assert loaded.fsr_fg_version == "3.1"
         assert loaded.mangohud is True
         assert loaded.gamemode is True
@@ -1157,6 +1188,7 @@ def run_selftest() -> int:
         assert env["LARP_HUD_PLACEMENT"] == "screen edges"
         assert env["LARP_HUD_SCALE"] == "75%"
         assert env["LARP_FSR_FG_VERSION"] == "3.1"
+        assert env["LARP_OWNED_DURABLES"] == "9PN4LLBR8RCH,9PLVSSH8849X"
         assert env["LARP_MANGOHUD"] == "1"
         assert env["LARP_GAMEMODE"] == "1"
         assert env["LARP_GAME_PERFORMANCE"] == "1"
@@ -2319,6 +2351,22 @@ def run_gui() -> int:
             self.prompts_cb.currentIndexChanged.connect(self._on_setting_changed)
             g_qual.add("Button Prompts", "In-game controller / keyboard icon style.", self.prompts_cb)
 
+            # Card: DLC & Add-ons (offline store allowlist, LARP_OWNED_DURABLES)
+            g_dlc = group(qv, "DLC & Add-ons")
+            self.dlc_cbs: dict[str, QCheckBox] = {}
+            for dlc_label, store_id in DLC_ADDONS:
+                cb = QCheckBox("Owned")
+                cb.setCursor(Qt.PointingHandCursor)
+                cb.setChecked(store_id in self.cfg.owned_durables)
+                cb.stateChanged.connect(self._on_setting_changed)
+                self.dlc_cbs[store_id] = cb
+                g_dlc.add(
+                    dlc_label,
+                    f"Report this add-on ({store_id}) as owned. Read at game start; restart before loading a save that uses it.",
+                    cb,
+                    note=f"Store ID: {store_id}  •  Applies on next launch",
+                )
+
             self._sync_contextual_visibility()
             gv.addStretch(1)
             qv.addStretch(1)
@@ -3250,6 +3298,10 @@ def run_gui() -> int:
             self.cfg.texture_detail = self.tex_cb.currentText().strip()
             self.cfg.stream_budget = self.budget_cb.currentText().strip()
             self.cfg.prompts = str(self.prompts_cb.currentData() or "auto")
+            # Keep any extra IDs set by hand; the named add-ons follow their boxes.
+            durables = [i for i in self.cfg.owned_durables if i not in self.dlc_cbs]
+            durables += [i for i, cb in self.dlc_cbs.items() if cb.isChecked()]
+            self.cfg.owned_durables = durables
             if self.mangohud_cb is not None:
                 self.cfg.mangohud = self.mangohud_cb.isChecked()
             if self.gamemode_cb is not None:
