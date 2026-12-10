@@ -2106,15 +2106,16 @@ impl Shadow {
         // `LARP_REBAR_TAKEN`: back non-readback taken buffers (`wcheap`)
         // directly in ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD` VRAM and write directly
         // on the CPU in `owned_upload`, eliminating the remaining ~8 MB/frame of
-        // taken-buffer staging copies and `copy_fence` stalls. Opt-in (`=1`) for
-        // A/B testing; promote to default or remove once verified.
+        // taken-buffer staging copies and `copy_fence` stalls. Enabled by default
+        // when the adapter supports `GPUUploadHeapSupported` (falls back to
+        // `DEFAULT` automatically); set `LARP_REBAR_TAKEN=0` to disable.
         static REBAR_TAKEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let use_rebar = taken
             && readback.is_none()
             && *REBAR_TAKEN.get_or_init(|| {
-                matches!(
+                !matches!(
                     std::env::var("LARP_REBAR_TAKEN").ok().as_deref().map(str::trim),
-                    Some("1" | "on" | "true")
+                    Some("0" | "off" | "false")
                 )
             });
         let mut slab = None;
