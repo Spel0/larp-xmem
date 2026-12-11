@@ -302,6 +302,8 @@
     "setting.frame_rate.label": "Лимит FPS",
     "setting.fur_display_quality.about": "Качество отображения меха.",
     "setting.fur_display_quality.label": "Качество меха",
+    "setting.game_speed.about": "Насколько быстро работает игра: x2 — вдвое быстрее, x3 — втрое, до x10, за счёт запуска его счётчика производительности и часов с этой скоростью. По умолчанию (x1) — обычная скорость. Высокие скорости могут нарушить звук и сделать физику прерывистой.",
+    "setting.game_speed.label": "Скорость игры",
     "setting.gamma.about": "Гамма изображения: 2.4 при стандартном значении игры 15 (гамма x 0.0533 + 1.6).",
     "setting.gamma.label": "Гамма",
     "setting.global_illumination_quality.about": "Качество глобального освещения (GI).",

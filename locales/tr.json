@@ -288,6 +288,8 @@
     "setting.frame_rate.label": "FPS sınırı",
     "setting.fur_display_quality.about": "Kürk görüntü kalitesi.",
     "setting.fur_display_quality.label": "Kürk kalitesi",
+    "setting.game_speed.about": "Oyunun çalışma hızı: x2 iki kat hızlı, x3 üç kat, x10'a kadar; performans sayacı ve saatleri bu hızda çalıştırılarak. Varsayılan (x1): normal hız. Yüksek hızlar sesi bozabilir ve fiziği kesikli hale getirebilir.",
+    "setting.game_speed.label": "Oyun hızı",
     "setting.gamma.about": "Görüntü gaması, varsayılan 15 değerinde 2,4 (gamma x 0,0533 + 1,6).",
     "setting.gamma.label": "Gama",
     "setting.global_illumination_quality.about": "Küresel aydınlatma kalitesi.",

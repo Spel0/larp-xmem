@@ -86,6 +86,9 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// The title's clocks at a speed (`larp_hle::modules::clock`): 1 is
+    /// normal speed, 2 to 5 and 10 are that many times as fast.
+    GameSpeed,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -120,6 +123,7 @@ impl Target {
             Target::DlcUltimateEdition | Target::DlcViceCityPack => Some("launcher"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
+            Target::GameSpeed => Some("x1"),
         }
     }
 
@@ -149,7 +153,8 @@ impl Target {
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
-            | Target::Language => false,
+            | Target::Language
+            | Target::GameSpeed => false,
         }
     }
 }
@@ -399,6 +404,24 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("240", 240.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
+    },
+    Setting {
+        key: "game_speed",
+        page: Page::Picture,
+        label: "Game speed",
+        about: "How fast the title runs: x2 is twice as fast, x3 three times, up to x10, by running its performance counter and tick clocks at that speed. Default (x1) is normal speed. High speeds can disturb audio and make physics step coarsely.",
+        target: Target::GameSpeed,
+        choices: &[
+            c("x1", 1.0),
+            c("x2", 2.0),
+            c("x3", 3.0),
+            c("x4", 4.0),
+            c("x5", 5.0),
+            c("x10", 10.0),
+        ],
+        when: When::Now,
+        // F10 and settings.ini only: no variable (see the env-var sprawl rule).
+        env: None,
     },
     Setting {
         key: "upscaler",
@@ -863,6 +886,22 @@ mod picture_effect_tests {
             assert_eq!(target.layer_default(), Some("on"));
             assert!(!target.in_block());
         }
+    }
+
+    #[test]
+    fn game_speed_is_the_layers_own_clock_at_x1_to_x10_with_no_variable() {
+        let s = option("game_speed");
+        assert_eq!(s.target, Target::GameSpeed);
+        // F10 and settings.ini only: no variable for the game speed.
+        assert_eq!(s.env, None);
+        assert_eq!(s.when, When::Now);
+        assert_eq!(
+            s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
+            [("x1", 1.0), ("x2", 2.0), ("x3", 3.0), ("x4", 4.0), ("x5", 5.0), ("x10", 10.0)]
+        );
+        // Left at default, the title runs at its normal speed.
+        assert_eq!(s.target.layer_default(), Some("x1"));
+        assert!(!s.target.in_block());
     }
 
     #[test]

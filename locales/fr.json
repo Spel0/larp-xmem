@@ -291,6 +291,8 @@
     "setting.frame_rate.label": "Limite d'IPS",
     "setting.fur_display_quality.about": "Qualité de la fourrure.",
     "setting.fur_display_quality.label": "Qualité fourrure",
+    "setting.game_speed.about": "Vitesse de défilement du jeu : x2 est deux fois plus rapide, x3 trois fois, jusqu'à x10, en faisant tourner son compteur de performance et ses horloges à cette vitesse. Par défaut (x1) : vitesse normale. Les vitesses élevées peuvent perturber le son et rendre la physique saccadée.",
+    "setting.game_speed.label": "Vitesse du jeu",
     "setting.gamma.about": "Gamma de l'image, 2,4 à la valeur par défaut 15 (gamma x 0,0533 + 1,6).",
     "setting.gamma.label": "Gamma",
     "setting.global_illumination_quality.about": "Qualité de l'illumination globale.",

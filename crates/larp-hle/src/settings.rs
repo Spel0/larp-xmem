@@ -324,7 +324,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // Nits, any number of the variable's range (`larp_gpu::hdr`).
         Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
         Target::HdrPeakNits => nits_value(&text, 200.0, 10_000.0),
-        Target::DlcUltimateEdition | Target::DlcViceCityPack => None,
+        Target::DlcUltimateEdition | Target::DlcViceCityPack | Target::GameSpeed => None,
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -435,6 +435,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
+        Target::GameSpeed => crate::modules::clock::set_speed(value.unwrap_or(1.0) as u32),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -496,6 +497,7 @@ fn ours_status(target: Target) -> String {
         Target::DlcViceCityPack => {
             crate::modules::xstore::dlc_status(crate::modules::xstore::Dlc::ViceCityPack)
         }
+        Target::GameSpeed => crate::modules::clock::status(),
         Target::Language
         | Target::FirstPerson
         | Target::Vignette
@@ -1101,6 +1103,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
+            | Target::GameSpeed
             | Target::Language => None,
         }
     }
@@ -1156,6 +1159,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
+            | Target::GameSpeed
             | Target::Language => {}
         }
     }

@@ -87,6 +87,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "hud_placement",
                     "hud_scale",
                     "frame_rate",
+                    "game_speed",
                     "sync_interval",
                 ],
             ),

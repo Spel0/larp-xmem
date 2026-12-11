@@ -11,6 +11,7 @@
 pub mod apu;
 pub mod audio;
 pub mod bink;
+pub mod clock;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;
@@ -64,6 +65,7 @@ pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
         net::module(),
         placement::module(),
         waits::module(),
+        clock::module(),
         xmem::module(),
         xsystem::module(),
     ];
